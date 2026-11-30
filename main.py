@@ -767,7 +767,7 @@ def _공고_화면() -> None:
         else not 입력변경 and 결과변경
     )
     미저장 = bool(임시 or 결과변경 or ((주소 or 직무) and 입력변경))
-    if _단계_하단("공고", "경험", 미저장, 저장가능):
+    if _단계_하단("공고", "경험 관리", 미저장, 저장가능):
         st.session_state.공고URL = 주소
         st.session_state.지원직무 = 직무
         st.session_state.공고요약 = 수정값
@@ -881,7 +881,7 @@ def _경험_화면() -> None:
     변경카드 = [수정카드[카드["_id"]] for 카드 in 기존카드 if 카드["_id"] not in 삭제목록]
     저장가능 = bool(추가카드) or 변경카드 != 기존카드
     입력변경 = 입력 != ("", ()) and 입력 != st.session_state.get("저장경험입력")
-    if _단계_하단("경험", "문체분석", 저장가능 or 입력변경, 저장가능):
+    if _단계_하단("경험", "문체 분석", 저장가능 or 입력변경, 저장가능):
         st.session_state.경험들 = 변경카드 + 추가카드
         try:
             _경험_CSV_저장()
@@ -1009,7 +1009,7 @@ def _문체_분석_화면() -> None:
 
     경험준비 = bool(st.session_state.경험들)
     if not 경험준비:
-        st.info("경험 탭에서 경험 카드를 저장하면 문체 분석을 사용할 수 있습니다.")
+        st.info("경험 관리 탭에서 경험 카드를 저장하면 문체 분석을 사용할 수 있습니다.")
     파일들 = st.file_uploader(
         "자기소개서 파일 업로드", accept_multiple_files=True,
         type=["txt", "md", "pdf", "docx", "hwp", "hwpx"], disabled=not 경험준비,
@@ -1826,7 +1826,7 @@ def main() -> None:
     if 다음탭 := st.session_state.pop("다음탭예약", None):
         st.session_state["main_tabs"] = 다음탭
     공고탭, 경험탭, 문체탭, 문항탭, 작성탭, 저장탭 = st.tabs(
-        ["공고", "경험", "문체분석", "문항·추천", "작성·검토", "저장 자소서"],
+        ["공고 분석", "경험 관리", "문체 분석", "문항·추천", "작성·검토", "저장 자소서"],
         key="main_tabs", on_change="rerun",
     )
     with 공고탭:

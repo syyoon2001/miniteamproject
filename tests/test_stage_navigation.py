@@ -12,7 +12,8 @@ class StageNavigation(unittest.TestCase):
             "patch.object(ui, '_최종자소서_JSON_불러오기', return_value=[]), patch.object(ui, '_작성_화면'):\n"
             "    ui.main()\n"
         ).run()
-        for current, target in (("공고", "경험"), ("경험", "문체분석"), ("문체분석", "문항·추천")):
+        self.assertEqual([탭.label for 탭 in app.tabs][:3], ["공고 분석", "경험 관리", "문체 분석"])
+        for current, target in (("공고", "경험 관리"), ("경험", "문체 분석"), ("문체분석", "문항·추천")):
             app.button(key=f"단계다음_{current}").click().run()
             self.assertFalse(app.exception)
             self.assertFalse(app.get("dialog"))
@@ -31,7 +32,7 @@ class StageNavigation(unittest.TestCase):
             "    ui._공고_화면()\n"
         ).run()
         app.button(key="단계다음_공고").click().run()
-        self.assertEqual(app.session_state["다음탭예약"], "경험")
+        self.assertEqual(app.session_state["다음탭예약"], "경험 관리")
         self.assertFalse(app.get("dialog"))
         del app.session_state["다음탭예약"]
 
@@ -63,7 +64,7 @@ class StageNavigation(unittest.TestCase):
         app.button(key="단계다음_공고").click().run()
         app.button(key="저장없이이동_공고").click().run()
         self.assertFalse(app.get("dialog"))
-        self.assertEqual(app.session_state["다음탭예약"], "경험")
+        self.assertEqual(app.session_state["다음탭예약"], "경험 관리")
         self.assertEqual(app.session_state["공고요약"], {})
         app.button(key="단계저장_공고").click().run()
         self.assertFalse(app.exception)
@@ -95,7 +96,7 @@ class StageNavigation(unittest.TestCase):
         self.assertEqual(len(app.get("dialog")), 1)
         app.button(key="저장없이이동_경험").click().run()
         self.assertFalse(app.get("dialog"))
-        self.assertEqual(app.session_state["다음탭예약"], "문체분석")
+        self.assertEqual(app.session_state["다음탭예약"], "문체 분석")
         self.assertEqual(app.session_state["경험들"], [])
         self.assertEqual(next(입력 for 입력 in app.text_input if 입력.label == "제목").value, "편집한 경험")
 
