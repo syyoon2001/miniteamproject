@@ -1,0 +1,18 @@
+# API 키
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# VS Code
+.vscode/
+
+# 개인정보 및 테스트 결과
+model_test/datasets/
+model_test/results/
+model_test/*.ipynb
