@@ -1815,7 +1815,7 @@ def main() -> None:
     st.set_page_config(page_title="자기소개서 작성 도우미", page_icon="📝", layout="wide")
     st.html('<style>[data-testid="stStatusWidgetRunningIcon"] { display: none; }</style>')
     _상태_초기화()
-    st.title("자기소개서 작성 도우미")
+    st.image(폴더 / "Logo_cropped.png", width=214, output_format="PNG")
     st.write("확인된 경험을 공고와 문항에 연결합니다. AI가 제안한 내용은 사실 여부를 확인한 뒤 사용해 주세요.")
     if st.session_state.get("화면알림"):
         st.toast(st.session_state.pop("화면알림"), icon="✅")
