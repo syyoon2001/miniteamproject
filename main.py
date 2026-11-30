@@ -1816,7 +1816,7 @@ def main() -> None:
     st.html('<style>[data-testid="stStatusWidgetRunningIcon"] { display: none; }</style>')
     _상태_초기화()
     st.image(폴더 / "Logo_cropped.png", width=214, output_format="PNG")
-    st.write("확인된 경험을 공고와 문항에 연결합니다. AI가 제안한 내용은 사실 여부를 확인한 뒤 사용해 주세요.")
+    st.write("자기소개서에 담을 경험을 찾고, 나다운 문장으로 써 보세요.")
     if st.session_state.get("화면알림"):
         st.toast(st.session_state.pop("화면알림"), icon="✅")
     if st.session_state.get("경험불러오기오류"):
