@@ -1810,7 +1810,14 @@ def _컨트롤_패널() -> None:
 
 def main() -> None:
     st.set_page_config(page_title="자기소개서 작성 도우미", page_icon="📝", layout="wide")
-    st.html('<style>[data-testid="stStatusWidgetRunningIcon"] { display: none; }</style>')
+    st.html("""
+        <style>
+        [data-testid="stStatusWidgetRunningIcon"] { display: none; }
+        [data-testid="stMain"] [data-testid="stMainBlockContainer"] { padding-inline: 6rem; }
+        [data-testid="stNumberInputStepDown"],
+        [data-testid="stNumberInputStepUp"] { display: none; }
+        </style>
+    """)
     _상태_초기화()
     st.image(폴더 / "Logo_cropped.png", width=214, output_format="PNG")
     st.write("자기소개서에 담을 경험을 찾고, 나다운 문장으로 써 보세요.")
