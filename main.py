@@ -20,7 +20,7 @@ from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urldefrag, urljoin, urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import streamlit as st
@@ -66,13 +66,25 @@ def _최종자소서_JSON_경로_찾기() -> Path:
 최종자소서_JSON_경로 = _최종자소서_JSON_경로_찾기()
 
 
-class 공고_HTML_읽기(HTMLParser):
-    """공고 페이지의 표시 글과 구조화된 설명을 모읍니다."""
+공고_상세경로 = re.compile(r"GI_Read|Recruit|Detail|Content|View", re.IGNORECASE)
+공고_장식이미지 = re.compile(
+    r"(?<![a-z])(?:logo|icon|banner|btn|button|spacer|pixel|tracking|ads?)(?![a-z])|로고|광고|배너",
+    re.IGNORECASE,
+)
+공고_이미지_MIME = frozenset({"image/jpeg", "image/png", "image/webp"})
+공고_이미지_한도 = 4 * 1024 * 1024
 
-    def __init__(self) -> None:
+
+class 공고_HTML_읽기(HTMLParser):
+    """공고 페이지의 글과 상세 이미지·프레임 링크를 모읍니다."""
+
+    def __init__(self, 기준주소: str = "") -> None:
         super().__init__(convert_charrefs=True)
         self.글조각: list[str] = []
         self.메타정보: list[str] = []
+        self.이미지URL목록: list[str] = []
+        self.프레임URL목록: list[str] = []
+        self._기준주소 = 기준주소
         self._무시깊이 = 0
         self._제목태그 = False
         self._스크립트종류 = ""
@@ -83,8 +95,10 @@ class 공고_HTML_읽기(HTMLParser):
         if tag in ("script", "style", "noscript", "svg"):
             self._무시깊이 += 1
             if tag == "script":
-                self._스크립트종류 = 속성.get("type", "").lower()
+                self._스크립트종류 = (속성.get("type") or "text/javascript").lower()
                 self._스크립트조각 = []
+        elif not self._무시깊이 and tag in ("img", "iframe"):
+            self._첨부주소_수집(tag, 속성)
         elif tag == "title":
             self._제목태그 = True
         elif tag == "meta":
@@ -95,13 +109,66 @@ class 공고_HTML_읽기(HTMLParser):
         elif tag in ("p", "div", "li", "br", "h1", "h2", "h3", "tr"):
             self.글조각.append("\n")
 
+    def _첨부주소_수집(self, tag: str, 속성: dict) -> None:
+        이미지태그 = tag == "img"
+        if 이미지태그 and any(
+            re.fullmatch(r"\s*[01](?:px)?\s*", 속성.get(키) or "", flags=re.IGNORECASE)
+            for 키 in ("width", "height")
+        ):
+            return
+        힌트 = " ".join(속성.get(키) or "" for 키 in ("alt", "title", "id", "class"))
+        if 공고_장식이미지.search(힌트):
+            return
+        후보키 = ("data-src", "data-original", "src") if 이미지태그 else ("src",)
+        for 키 in 후보키:
+            원주소 = (속성.get(키) or "").strip()
+            if not 원주소:
+                continue
+            try:
+                주소, _ = urldefrag(urljoin(self._기준주소, 원주소))
+                정보 = urlparse(주소)
+                if 정보.scheme != "https" or not 정보.hostname:
+                    continue
+            except ValueError:
+                continue
+            if 이미지태그:
+                경로 = 정보.path.lower()
+                if 경로.endswith((".svg", ".gif", ".ico")) or 공고_장식이미지.search(경로):
+                    continue
+                self.이미지URL목록.append(주소)
+            else:
+                self.프레임URL목록.append(주소)
+            break
+
+    def _잡코리아_상세프레임_수집(self, 스크립트: str) -> None:
+        """잡코리아가 페이지 데이터에 제공한 상세 프레임 주소를 JSON으로 읽습니다."""
+        해석기 = json.JSONDecoder()
+        for 푸시 in re.finditer(r"self\.__next_f\.push\(\s*", 스크립트):
+            try:
+                자료, _ = 해석기.raw_decode(스크립트, 푸시.end())
+            except ValueError:
+                continue
+            if not isinstance(자료, list) or len(자료) < 2 or not isinstance(자료[1], str):
+                continue
+            for 항목 in re.finditer(r'"src"\s*:\s*', 자료[1]):
+                try:
+                    주소, _ = 해석기.raw_decode(자료[1], 항목.end())
+                    if isinstance(주소, str) and urlparse(주소).path.lower() == "/recruit/gi_read_comt_ifrm":
+                        self._첨부주소_수집("iframe", {"src": 주소})
+                except ValueError:
+                    continue
+
     def handle_endtag(self, tag: str) -> None:
         if tag in ("script", "style", "noscript", "svg"):
-            if tag == "script" and self._스크립트종류 in ("application/ld+json", "application/json"):
-                try:
-                    self.메타정보.extend(_구조화_공고_문자열(json.loads("".join(self._스크립트조각))))
-                except (ValueError, TypeError):
-                    pass
+            if tag == "script":
+                스크립트 = "".join(self._스크립트조각)
+                if self._스크립트종류 in ("application/ld+json", "application/json"):
+                    try:
+                        self.메타정보.extend(_구조화_공고_문자열(json.loads(스크립트)))
+                    except (ValueError, TypeError):
+                        pass
+                elif "self.__next_f.push(" in 스크립트 and _공고_호스트(self._기준주소) == "jobkorea.co.kr":
+                    self._잡코리아_상세프레임_수집(스크립트)
             self._무시깊이 = max(0, self._무시깊이 - 1)
             self._스크립트종류 = ""
         elif tag == "title":
@@ -160,8 +227,22 @@ def _공고_URL_검증(주소: str) -> str:
     return 주소
 
 
-def 공고_본문_가져오기(주소: str) -> str:
-    현재주소 = _공고_URL_검증(주소)
+def _공고_호스트(주소: str) -> str:
+    return (urlparse(주소).hostname or "").rstrip(".").removeprefix("www.")
+
+
+def _공고_자료_요청(
+    주소: str, 콘텐츠형식들: tuple[str, ...] | frozenset[str], 최대바이트: int, *, 동일호스트: str = "",
+):
+    """페이지·프레임·이미지에 동일한 공개 HTTPS 검증과 크기 제한을 적용합니다."""
+
+    def 주소검증(후보: str) -> str:
+        if 동일호스트 and _공고_호스트(후보) != 동일호스트:
+            raise ValueError("공고와 같은 사이트의 상세 프레임만 읽을 수 있습니다.")
+        return _공고_URL_검증(후보)
+
+    현재주소 = 주소검증(주소)
+    허용형식 = ",".join(sorted(콘텐츠형식들))
 
     class 리다이렉트_중지기(HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -169,41 +250,87 @@ def 공고_본문_가져오기(주소: str) -> str:
 
     opener = build_opener(리다이렉트_중지기)
     for _ in range(4):
-        요청 = Request(현재주소, headers={"User-Agent": "Mozilla/5.0 (compatible; LocalResumeHelper/1.0)", "Accept": "text/html,application/xhtml+xml"})
+        요청 = Request(현재주소, headers={"User-Agent": "Mozilla/5.0 (compatible; LocalResumeHelper/1.0)", "Accept": 허용형식})
         try:
             with opener.open(요청, timeout=12) as 응답:
-                최종주소 = _공고_URL_검증(응답.geturl())
-                if 응답.headers.get_content_type() not in ("text/html", "application/xhtml+xml"):
-                    raise ValueError("공고 페이지가 HTML 형식으로 제공되지 않습니다.")
-                원문 = 응답.read(4_000_001)
-                if len(원문) > 4_000_000:
-                    raise ValueError("공고 페이지가 너무 큽니다. 브라우저에서 본문을 확인해 주세요.")
-                HTML = 원문.decode(응답.headers.get_content_charset() or "utf-8", errors="replace")
-                break
+                최종주소 = 주소검증(응답.geturl())
+                콘텐츠형식 = 응답.headers.get_content_type()
+                if 콘텐츠형식 not in 콘텐츠형식들:
+                    raise ValueError("공고 페이지 또는 이미지의 형식이 올바르지 않습니다.")
+                원문 = 응답.read(최대바이트 + 1)
+                if len(원문) > 최대바이트:
+                    raise ValueError("공고 페이지 또는 이미지가 너무 큽니다.")
+                return 원문, 응답.headers, 최종주소
         except HTTPError as 오류:
             if 오류.code in (301, 302, 303, 307, 308):
                 위치 = 오류.headers.get("Location")
                 if not 위치:
                     raise ValueError("공고 페이지 이동 주소를 확인할 수 없습니다.") from 오류
-                현재주소 = _공고_URL_검증(urljoin(현재주소, 위치))
+                현재주소 = 주소검증(urljoin(현재주소, 위치))
                 continue
             if 오류.code in (401, 403, 429):
                 raise ValueError("공고 사이트가 자동 접근을 제한했습니다. 브라우저에서 본문을 확인해 주세요.") from 오류
             raise ValueError(f"공고 페이지 요청이 실패했습니다 (HTTP {오류.code}). 링크를 확인해 주세요.") from 오류
         except (URLError, TimeoutError, OSError) as 오류:
             raise ValueError("공고 사이트에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요.") from 오류
-    else:
-        raise ValueError("공고 페이지의 주소 이동이 너무 많습니다.")
+    raise ValueError("공고 페이지의 주소 이동이 너무 많습니다.")
 
-    파서 = 공고_HTML_읽기()
-    파서.feed(HTML)
-    화면글 = "\n".join(파서.글조각)
-    정보글 = "\n".join(dict.fromkeys(파서.메타정보))
-    추출결과 = "\n".join(부분 for 부분 in (정보글, 화면글) if 부분)
-    추출결과 = "\n".join(줄.strip() for 줄 in 추출결과.splitlines() if 줄.strip())
-    if len(추출결과) < 80:
+
+def _공고_HTML_가져오기(주소: str, *, 동일호스트: str = "") -> tuple[공고_HTML_읽기, str]:
+    원문, 헤더, 최종주소 = _공고_자료_요청(
+        주소, ("text/html", "application/xhtml+xml"), 4_000_000, 동일호스트=동일호스트,
+    )
+    파서 = 공고_HTML_읽기(최종주소)
+    파서.feed(원문.decode(헤더.get_content_charset() or "utf-8", errors="replace"))
+    파서.close()
+    return 파서, 최종주소
+
+
+def 공고_본문_가져오기(주소: str, *, 이미지URL포함: bool = False) -> str | tuple[str, list[str]]:
+    파서, 최종주소 = _공고_HTML_가져오기(주소)
+    호스트 = _공고_호스트(최종주소)
+    프레임주소들 = [
+        프레임 for 프레임 in dict.fromkeys(파서.프레임URL목록)
+        if 프레임 != 최종주소 and _공고_호스트(프레임) == 호스트
+        and 공고_상세경로.search(urlparse(프레임).path)
+    ]
+    프레임주소들.sort(key=lambda 프레임: urlparse(프레임).path.lower() != "/recruit/gi_read_comt_ifrm")
+    상세파서들 = []
+    for 프레임 in 프레임주소들[:2]:
+        try:
+            상세, _ = _공고_HTML_가져오기(프레임, 동일호스트=호스트)
+        except (OSError, ValueError):
+            continue
+        상세파서들.append(상세)
+
+    본문줄들 = list(dict.fromkeys(파서.메타정보)) + [
+        줄 for 상세 in 상세파서들 for 줄 in list(dict.fromkeys(상세.메타정보)) + 상세.글조각
+    ] + 파서.글조각
+    추출결과 = "\n".join(줄.strip() for 줄 in 본문줄들 if 줄.strip())
+    상단이미지 = sorted(파서.이미지URL목록, key=lambda 링크: not 공고_상세경로.search(urlparse(링크).path))
+    이미지URL목록 = list(dict.fromkeys(
+        [링크 for 상세 in 상세파서들 for 링크 in 상세.이미지URL목록] + 상단이미지
+    ))
+    if len(추출결과) < 80 and not (이미지URL포함 and 이미지URL목록):
         raise ValueError("공고 본문을 충분히 읽지 못했습니다. 로그인이나 자바스크립트가 필요할 수 있습니다.")
-    return f"원본 링크: {최종주소}\n\n{추출결과[:30000]}"
+    본문 = f"원본 링크: {최종주소}\n\n{추출결과[:30000]}"
+    return (본문, 이미지URL목록) if 이미지URL포함 else 본문
+
+
+def _공고_이미지_가져오기(이미지URL목록: list[str]) -> list[tuple[bytes, str]]:
+    이미지목록 = []
+    for 주소 in dict.fromkeys(이미지URL목록):
+        if len(이미지목록) == 4:
+            break
+        try:
+            바이트, 헤더, _ = _공고_자료_요청(주소, 공고_이미지_MIME, 공고_이미지_한도)
+        except (OSError, ValueError):
+            continue
+        if len(바이트) >= 10 * 1024:
+            이미지 = (바이트, 헤더.get_content_type())
+            if 이미지 not in 이미지목록:
+                이미지목록.append(이미지)
+    return 이미지목록
 
 
 def 환경설정_읽기() -> dict[str, str]:
@@ -239,7 +366,8 @@ def _json_응답(텍스트: str) -> dict:
 def ai_요청(작업: str, 자료: dict, JSON출력: bool = True, *,
            호출정보: dict | None = None,
            지정모델: tuple[str, str] | None = None,
-           미확인값_공란: bool = False) -> tuple[dict, str, str]:
+           미확인값_공란: bool = False,
+           이미지목록: list[tuple[bytes, str]] | None = None) -> tuple[dict, str, str]:
     """지정 모델 또는 기존 공통 모델 설정으로 요청합니다."""
     설정 = 환경설정_읽기()
     시스템 = (
@@ -277,7 +405,7 @@ def ai_요청(작업: str, 자료: dict, JSON출력: bool = True, *,
         결과 = _json_응답(본문 or "{}") if JSON출력 else {"초안": (본문 or "").strip()}
         return 결과, "OpenAI", 사용모델
 
-    def gemini_호출(모델, *, 지정):
+    def gemini_호출(모델, *, 지정, 이미지목록: list[tuple[bytes, str]] | None = None):
         from google import genai
         from google.genai import types
 
@@ -287,7 +415,12 @@ def ai_요청(작업: str, 자료: dict, JSON출력: bool = True, *,
             구성["response_mime_type"] = "application/json"
         if 지정:
             구성["thinking_config"] = types.ThinkingConfig(thinking_level=types.ThinkingLevel.MEDIUM)
-        인자 = {"model": 모델, "contents": f"{시스템}\n\n작업 및 자료:\n{입력}"}
+        요청텍스트 = f"{시스템}\n\n작업 및 자료:\n{입력}"
+        콘텐츠 = [
+            요청텍스트,
+            *(types.Part.from_bytes(data=바이트, mime_type=마임타입) for 바이트, 마임타입 in 이미지목록),
+        ] if 이미지목록 else 요청텍스트
+        인자 = {"model": 모델, "contents": 콘텐츠}
         if 구성:
             인자["config"] = types.GenerateContentConfig(**구성)
         if 호출정보 is not None:
@@ -306,7 +439,8 @@ def ai_요청(작업: str, 자료: dict, JSON출력: bool = True, *,
         if not 설정[키]:
             raise RuntimeError(f"{모델} 호출에 필요한 {키} 설정을 확인해 주세요.")
         try:
-            return 호출(모델, 지정=True)
+            옵션 = {"이미지목록": 이미지목록} if 제공자 == "Gemini" and 이미지목록 else {}
+            return 호출(모델, 지정=True, **옵션)
         except Exception as 오류:
             raise RuntimeError(f"지정 모델 {모델}의 요청을 처리하지 못했습니다. API 설정, 사용 한도와 네트워크 연결을 확인해 주세요.") from 오류
 
@@ -317,7 +451,7 @@ def ai_요청(작업: str, 자료: dict, JSON출력: bool = True, *,
             pass
     if 설정["GEMINI_API_KEY"] and 설정["GEMINI_DEFAULT_MODEL"]:
         try:
-            return gemini_호출(설정["GEMINI_DEFAULT_MODEL"], 지정=False)
+            return gemini_호출(설정["GEMINI_DEFAULT_MODEL"], 지정=False, 이미지목록=이미지목록)
         except Exception as 오류:
             raise RuntimeError("OpenAI와 Gemini 모두 요청을 처리하지 못했습니다. 두 API 키·모델 설정, 사용 한도와 네트워크 연결을 확인해 주세요. (키 값은 출력하지 않았습니다.)") from 오류
     raise RuntimeError("OpenAI 요청을 처리하지 못했고 Gemini API 키 또는 모델 설정이 없습니다. .env의 GEMINI_API_KEY와 GEMINI_DEFAULT_MODEL 설정을 확인해 주세요.")
@@ -716,15 +850,24 @@ def _공고_화면() -> None:
     직무 = st.text_input("지원할 직무 또는 모집 분야", value=st.session_state.지원직무, placeholder="예: 콘텐츠 마케팅", key="공고입력직무").strip()
     분석 = st.button("채용 공고 분석하기", type="primary")
     if 분석:
+        st.session_state.pop("임시공고", None)
+        for 키 in list(st.session_state):
+            if 키.startswith("공고편집_"):
+                del st.session_state[키]
         호출정보 = {}
         if not 주소 or not 직무:
             _실행_기록("공고 분석", False)
             st.error("공고 링크와 지원할 직무를 모두 입력해 주세요.")
         else:
             try:
-                본문 = 공고_본문_가져오기(주소)
+                공고자료 = 공고_본문_가져오기(주소, 이미지URL포함=True)
+                본문, 이미지URL목록 = 공고자료 if isinstance(공고자료, tuple) else (공고자료, [])
+                이미지목록 = _공고_이미지_가져오기(이미지URL목록)
+                if 이미지URL목록 and not 이미지목록 and len(본문.partition("\n\n")[2].strip()) < 80:
+                    raise ValueError("공고 상세 이미지를 읽지 못했고 확인할 수 있는 본문 텍스트도 부족합니다.")
                 작업 = (
                     "공고 본문에서 입력된 지원 직무에 해당하는 내용만 추출하세요. 다른 직무의 정보나 채용 플랫폼의 안내를 섞지 마세요. "
+                    "첨부된 공고 이미지 내 텍스트(주요 업무, 자격 요건, 우대 조건 등)도 모두 읽고 판독 가능한 내용을 정확히 반영하세요. "
                     "회사명은 채용 주체, 지원 직무는 공고에서 실제 확인된 모집 직무를 적으세요. "
                     "소제목 유무나 명칭에 관계없이 문장과 목록의 의미로 분류하세요. "
                     "주요 업무는 ‘담당업무’, ‘이런 일을 합니다’ 등 실제 맡는 일, "
@@ -734,10 +877,10 @@ def _공고_화면() -> None:
                     f"다음 다섯 키만 포함하는 JSON 객체를 반환하고 각 값은 문자열로 작성하세요. {', '.join(채용공고_필드)}. "
                     "공고 본문에 근거가 없는 항목은 빈 문자열로 두세요."
                 )
-                결과, 제공자, 모델 = ai_요청(작업, {"원본URL": 주소, "공고본문": 본문, "지원직무": 직무}, 호출정보=호출정보, 지정모델=공고_추출_모델)
-                for 키 in list(st.session_state):
-                    if 키.startswith("공고편집_"):
-                        del st.session_state[키]
+                결과, 제공자, 모델 = ai_요청(
+                    작업, {"원본URL": 주소, "공고본문": 본문, "지원직무": 직무},
+                    호출정보=호출정보, 지정모델=공고_추출_모델, 이미지목록=이미지목록,
+                )
                 추출값 = {키: _공고_추출값_정리(결과.get(키)) for 키 in 채용공고_필드}
                 st.session_state.임시공고 = {"주소": 주소, "직무": 직무, "본문": 본문, "결과": 추출값}
                 st.session_state.ai제공자 = 제공자
@@ -754,14 +897,16 @@ def _공고_화면() -> None:
     if 확정 and "자격 요건" not in 확정:
         이전요건 = [_공고_추출값_정리(확정.get(키)) for 키 in ("필수 자격", "경력 요건")]
         저장값["자격 요건"] = "\n".join(dict.fromkeys(값 for 값 in 이전요건 if 값))
-    표시 = 임시["결과"] if 임시 else 저장값
+    입력변경 = (주소, 직무) != (st.session_state.공고URL, st.session_state.지원직무)
+    if 임시 and (주소, 직무) != (임시["주소"], 임시["직무"]):
+        임시 = None
+    표시 = 임시["결과"] if 임시 else (저장값 if not 입력변경 else {})
     수정값 = {}
     if 표시:
         for 키 in 채용공고_필드:
             수정값[키] = st.text_area(키, value=표시.get(키, ""), height=90, key=f"공고편집_{키}")
 
-    입력변경 = (주소, 직무) != (st.session_state.공고URL, st.session_state.지원직무)
-    결과변경 = 수정값 != 저장값
+    결과변경 = bool(표시) and 수정값 != 저장값
     저장가능 = bool(수정값) and (
         (주소, 직무) == (임시["주소"], 임시["직무"]) if 임시
         else not 입력변경 and 결과변경
