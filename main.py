@@ -797,10 +797,13 @@ def _경험_화면() -> None:
                 for 경험 in 경험들:
                     if not isinstance(경험, dict):
                         continue
-                    정리된경험들.append({키: 경험.get(키, "") for 키 in 필드들})
+                    정리된경험들.append({
+                        **{키: 경험.get(키, "") for 키 in 필드들},
+                        "_id": str(uuid.uuid4()), "확인됨": False,
+                    })
                 if 정리된경험들:
                     for 키 in list(st.session_state):
-                        if 키.startswith(("임시_", "임시확인_")):
+                        if 키.startswith("임시_"):
                             del st.session_state[키]
                     st.session_state.임시경험들 = 정리된경험들
                     st.session_state.임시경험입력 = 입력
@@ -808,38 +811,49 @@ def _경험_화면() -> None:
     if 임시 := st.session_state.get("임시경험들"):
         st.markdown("#### 확인할 경험 초안")
         for 순번, 경험 in enumerate(임시):
+            식별자 = 경험.setdefault("_id", str(uuid.uuid4()))
             with st.expander(f"경험 {순번 + 1}: {경험.get('제목') or '제목 미정'}", expanded=True):
-                추가카드.append(_경험_편집(경험, f"임시_{순번}"))
+                편집, 동작 = _경험_편집(경험, f"임시_{식별자}")
+                if 동작 == "삭제":
+                    임시.pop(순번)
+                    st.rerun()
+                if 동작 == "확인":
+                    임시[순번] = 편집
+                    st.rerun()
+                추가카드.append(편집)
 
     기존카드 = st.session_state.경험들
     수정카드 = {}
+    확인목록 = st.session_state.setdefault("임시경험수정", {})
     삭제목록 = st.session_state.setdefault("임시경험삭제", set())
-    if 기존카드:
+    그룹 = defaultdict(list)
+    for 순번, 경험 in enumerate(기존카드):
+        식별자 = 경험.setdefault("_id", f"기존_{순번}")
+        if 식별자 not in 삭제목록:
+            표시카드 = 확인목록.get(식별자, 경험)
+            그룹[표시카드.get("회사명", "").strip() or "회사/소속 미상"].append(표시카드)
+    if 그룹:
         st.markdown("#### 회사별 저장 경험")
-        그룹 = defaultdict(list)
-        for 순번, 경험 in enumerate(기존카드):
-            경험.setdefault("_id", f"기존_{순번}")
-            그룹[경험.get("회사명", "").strip() or "회사/소속 미상"].append(경험)
         for 회사명 in sorted(그룹):
             with st.expander(f"{회사명} · 경험 {len(그룹[회사명])}개", expanded=True):
                 for 경험 in 그룹[회사명]:
                     식별자 = 경험["_id"]
-                    제목 = 경험.get("제목") or "제목 미정"
-                    상태 = "삭제 예정" if 식별자 in 삭제목록 else ("확인됨" if 경험.get("확인됨") else "확인 필요")
-                    with st.expander(f"{제목} · {상태}"):
-                        수정카드[식별자] = _경험_편집(경험, f"보관_{식별자}")
-                        if st.button("삭제 취소" if 식별자 in 삭제목록 else "이 경험 삭제", key=f"경험삭제_{식별자}"):
-                            삭제목록.symmetric_difference_update({식별자})
+                    with st.expander(경험.get("제목") or "제목 미정"):
+                        편집, 동작 = _경험_편집(경험, f"보관_{식별자}")
+                        if 동작 == "삭제":
+                            삭제목록.add(식별자)
+                            확인목록.pop(식별자, None)
                             st.rerun()
+                        if 동작 == "확인":
+                            확인목록[식별자] = 편집
+                            st.rerun()
+                        수정카드[식별자] = 편집
 
-    변경카드 = [
-        수정카드[카드["_id"]] for 카드 in 기존카드 if 카드["_id"] not in 삭제목록
-    ]
+    변경카드 = [수정카드[카드["_id"]] for 카드 in 기존카드 if 카드["_id"] not in 삭제목록]
     저장가능 = bool(추가카드) or 변경카드 != 기존카드
     입력변경 = 입력 != ("", ()) and 입력 != st.session_state.get("저장경험입력")
     if _단계_하단("경험", "문체분석", 저장가능 or 입력변경, 저장가능):
-        새카드 = [{**카드, "_id": str(uuid.uuid4())} for 카드 in 추가카드]
-        st.session_state.경험들 = 변경카드 + 새카드
+        st.session_state.경험들 = 변경카드 + 추가카드
         try:
             _경험_CSV_저장()
         except OSError as 오류:
@@ -850,6 +864,7 @@ def _경험_화면() -> None:
                 st.session_state.저장경험입력 = st.session_state.pop("임시경험입력", 입력)
                 del st.session_state.임시경험들
             삭제목록.clear()
+            확인목록.clear()
             st.session_state.화면알림 = "경험을 로컬 CSV 파일에 저장했습니다."
             st.rerun()
 
@@ -861,11 +876,18 @@ def _경험_편집(경험, 접두어):
             continue
         위젯키 = f"{접두어}_{키}"
         if 키 in ("상황", "과제", "행동", "결과", "배운점", "확인필요"):
-            편집[키] = st.text_area(키, str(값), key=위젯키, height=85)
+            라벨 = "검토할 정보" if 키 == "확인필요" else 키
+            편집[키] = st.text_area(라벨, str(값), key=위젯키, height=85)
         else:
             편집[키] = st.text_input(키, str(값), key=위젯키)
-    편집["확인됨"] = st.checkbox("이 경험의 내용을 확인했습니다", value=bool(경험.get("확인됨")), key=f"{접두어}_확인됨")
-    return 편집
+    편집["확인됨"] = bool(경험.get("확인됨"))
+    확인열, 삭제열 = st.columns(2)
+    if 확인열.button("확인", key=f"경험확인_{접두어}", width="stretch"):
+        편집["확인됨"] = True
+        return 편집, "확인"
+    if 삭제열.button("삭제", key=f"경험삭제_{접두어}", width="stretch"):
+        return 편집, "삭제"
+    return 편집, None
 
 
 문체_분석_모델 = "gpt-6-luna"
