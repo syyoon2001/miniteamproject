@@ -78,7 +78,7 @@ class ModelRouting(unittest.TestCase):
         create.return_value = SimpleNamespace(
             output_text="[첨삭]\n참석자 안내문을 작성했습니다.", model="terra-actual"
         )
-        with patch.object(main, "st", ui):
+        with patch.object(main, "st", ui), patch.object(main, "_문체_프로필_불러오기", return_value=None):
             main._초안_제안_처리(0, {"질문": "경험을 설명하세요."}, [{"행동": "안내문 작성"}])
         request = create.call_args.kwargs
         self.assertEqual(request["model"], "gpt-6.1-terra")

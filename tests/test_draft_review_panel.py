@@ -27,7 +27,8 @@ class DraftReviewPanel(unittest.TestCase):
             "def fake_regenerate(indices):\n"
             "    state.재생성대상 = indices\n"
             "with patch.object(ui, '_AI_호출', side_effect=fake_call), "
-            "patch.object(ui, '_문항별_초안_생성', side_effect=fake_regenerate):\n"
+            "patch.object(ui, '_문항별_초안_생성', side_effect=fake_regenerate), "
+            "patch.object(ui, '_문체_프로필_불러오기', return_value=None):\n"
             "    ui._작성_화면()\n"
         ).run()
         self.assertFalse(self.app.exception)
