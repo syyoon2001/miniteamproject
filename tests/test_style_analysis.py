@@ -38,6 +38,7 @@ class StyleAnalysis(unittest.TestCase):
 
     def screen(self, samples, *, ready=True, analysis_fails=False, save_fails=False):
         return AppTest.from_string(
+            "from contextlib import nullcontext\n"
             "from pathlib import Path\n"
             "from types import SimpleNamespace\n"
             "from unittest.mock import patch\n"
@@ -46,12 +47,13 @@ class StyleAnalysis(unittest.TestCase):
             f"state.경험들 = [{{'제목': '경험'}}] if {ready!r} else []\n"
             "state.setdefault('사용모델', {})\n"
             "state.setdefault('호출샘플', [])\n"
-            f"파일들 = [SimpleNamespace(name=name, getvalue=lambda data=data: data) for name, data in {samples!r}]\n"
+            f"파일들 = [SimpleNamespace(name=name, getvalue=lambda data=data: data) for name, data in {(samples or [])!r}]\n"
             "def analyze(samples, *, 호출정보=None):\n"
             "    state.호출샘플.append(samples)\n"
             f"    if {analysis_fails!r}: raise RuntimeError('analysis failed')\n"
             "    return {key: '분석 결과입니다.' for key in ui.문체_분석_항목}\n"
-            "with patch.object(ui.st, 'file_uploader', return_value=파일들), "
+            f"uploader = nullcontext() if {samples is None!r} else patch.object(ui.st, 'file_uploader', return_value=파일들)\n"
+            "with uploader, "
             "patch.object(ui, '_문체_분석', side_effect=analyze), "
             f"patch.object(ui, '프로젝트_저장폴더', Path({str(self.store)!r})):\n"
             f"    if {save_fails!r}:\n"
@@ -122,6 +124,17 @@ class StyleAnalysis(unittest.TestCase):
         self.assertIn("손상.docx", app.warning[0].value)
         self.assertEqual(app.session_state["호출샘플"], [])
 
-    def test_requires_experience_and_at_least_one_file(self):
-        self.assertTrue(self.screen([]).button[0].disabled)
-        self.assertTrue(self.screen([("샘플.txt", b"sample")], ready=False).button[0].disabled)
+    def test_upload_analyze_and_save_without_experience_cards(self):
+        app = self.screen(None, ready=False)
+        self.assertEqual(app.session_state["경험들"], [])
+        self.assertFalse(app.info)
+        self.assertTrue(app.button[0].disabled)
+        app.file_uploader(key="문체분석파일").upload("샘플.txt", b"sample", "text/plain").run()
+        self.assertFalse(app.button[0].disabled)
+        app.button[0].click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["호출샘플"], [["sample"]])
+        self.assertFalse(self.profile.exists())
+        app.button(key="단계저장_문체분석").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(json.loads(self.profile.read_text(encoding="utf-8"))["profile"]), 12)

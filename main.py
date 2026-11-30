@@ -1007,16 +1007,13 @@ def _문체_분석_화면() -> None:
         st.warning("저장된 문체 프로필을 읽지 못했습니다.")
         기록 = None
 
-    경험준비 = bool(st.session_state.경험들)
-    if not 경험준비:
-        st.info("경험 관리 탭에서 경험 카드를 저장하면 문체 분석을 사용할 수 있습니다.")
     파일들 = st.file_uploader(
         "자기소개서 파일 업로드", accept_multiple_files=True,
-        type=["txt", "md", "pdf", "docx", "hwp", "hwpx"], disabled=not 경험준비,
+        type=["txt", "md", "pdf", "docx", "hwp", "hwpx"],
         key="문체분석파일",
     )
     입력 = _자료_파일_목록(파일들)
-    if st.button("문체 분석", type="primary", disabled=not (경험준비 and 파일들)):
+    if st.button("문체 분석", type="primary", disabled=not 파일들):
         샘플들 = []
         for 파일 in 파일들:
             try:
