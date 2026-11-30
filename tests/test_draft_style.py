@@ -34,7 +34,8 @@ class DraftStyle(unittest.TestCase):
                     path.write_text("{", encoding="utf-8")
 
                 state = MagicMock()
-                state.setdefault.side_effect = {}.setdefault
+                session_values = {}
+                state.setdefault.side_effect = session_values.setdefault
                 state.__setitem__ = Mock()
                 state.__getitem__ = Mock()
                 state.문항들 = [{"질문": "경험을 설명하세요.", "제한": len(corrected)}]
@@ -50,13 +51,27 @@ class DraftStyle(unittest.TestCase):
                     main, "환경설정_읽기", return_value={"OPENAI_API_KEY": "mock", "OPENAI_DEFAULT_MODEL": "mock"}
                 ), patch("openai.OpenAI") as openai:
                     create = openai.return_value.responses.create
-                    create.side_effect = [SimpleNamespace(output_text=text) for text in (draft, corrected)]
+                    create.side_effect = [
+                        SimpleNamespace(output_text=draft, model="initial-model"),
+                        SimpleNamespace(output_text=corrected, model="correction-model"),
+                    ]
                     main._문항별_초안_생성([0])
                 self.assertEqual(state.초안[0], corrected)
                 self.assertEqual(create.call_count, 2)
+                (entry,) = session_values["실행로그"]
+                self.assertEqual(entry["모델"], "OpenAI · correction-model")
+                self.assertEqual(entry["문항"], "문항 1")
+                self.assertEqual(entry["결과"], "성공")
+                self.assertEqual(entry["문체"], {
+                    "valid": "문체 프로필 전달됨",
+                    "missing": "기본 문체",
+                    "invalid": "프로필 읽기 실패로 기본 문체 사용",
+                }[profile_state])
                 for call, key, posting_key in zip(
                     create.call_args_list, ("선택된경험", "선택된모든경험"), ("채용공고분석", "공고분석")
                 ):
+                    self.assertEqual(call.kwargs["model"], "gpt-6.1-terra")
+                    self.assertEqual(call.kwargs["reasoning"], {"effort": "medium"})
                     request = json.loads(call.kwargs["input"])
                     self.assertEqual(request["자료"][key], expected_cards)
                     self.assertEqual(request["자료"][posting_key], state.공고요약)

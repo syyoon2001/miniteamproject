@@ -47,7 +47,7 @@ class StyleAnalysis(unittest.TestCase):
             "state.setdefault('사용모델', {})\n"
             "state.setdefault('호출샘플', [])\n"
             f"파일들 = [SimpleNamespace(name=name, getvalue=lambda data=data: data) for name, data in {samples!r}]\n"
-            "def analyze(samples):\n"
+            "def analyze(samples, *, 호출정보=None):\n"
             "    state.호출샘플.append(samples)\n"
             f"    if {analysis_fails!r}: raise RuntimeError('analysis failed')\n"
             "    return {key: '분석 결과입니다.' for key in ui.문체_분석_항목}\n"
@@ -74,6 +74,8 @@ class StyleAnalysis(unittest.TestCase):
     def test_persisted_profile_is_reused_in_new_session(self):
         first = self.screen([("샘플.txt", b"sample")])
         first.button[0].click().run()
+        self.assertFalse(self.profile.exists())
+        first.button(key="단계저장_문체분석").click().run()
         saved = json.loads(self.profile.read_text(encoding="utf-8"))
         self.assertEqual(set(saved), {"profile", "sample_hash", "model", "updated_at"})
         self.assertEqual(saved["model"], "gpt-6-luna")
@@ -89,11 +91,17 @@ class StyleAnalysis(unittest.TestCase):
     def test_previous_profile_survives_analysis_and_save_failures(self):
         first = self.screen([("기존.txt", b"original")])
         first.button[0].click().run()
+        self.assertFalse(self.profile.exists())
+        first.button(key="단계저장_문체분석").click().run()
         saved = self.profile.read_bytes()
         for options in ({"analysis_fails": True}, {"save_fails": True}):
             with self.subTest(options=options):
                 app = self.screen([("새 파일.txt", b"new")], **options)
                 app.button[0].click().run()
+                if options.get("save_fails"):
+                    self.assertEqual(self.profile.read_bytes(), saved)
+                    app.button(key="단계저장_문체분석").click().run()
+                    self.assertIn("임시문체프로필", app.session_state)
                 self.assertFalse(app.exception)
                 self.assertTrue(app.error)
                 self.assertEqual(len(app.text), 12)
