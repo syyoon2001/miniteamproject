@@ -534,7 +534,7 @@ def _최종자소서_저장() -> None:
     """현재 공고 분석과 문항별 최종 초안을 한 지원서로 영구 저장합니다."""
     문항별내용 = []
     for 번호, 문항 in enumerate(st.session_state.문항들):
-        본문 = st.session_state.get(f"초안입력_{번호}", st.session_state.초안.get(번호, ""))
+        본문 = st.session_state.초안.get(번호, "")
         본문 = _초안_본문_정리(본문)
         if not 본문.strip():
             st.error(f"문항 {번호 + 1}의 초안이 비어 있습니다. 모든 문항의 내용을 작성한 뒤 저장해 주세요.")
@@ -582,7 +582,7 @@ def _상태_초기화() -> None:
         "문항들": [{"질문": "지원 동기와 입사 후 목표를 작성해 주세요.", "제한": ""},
                             {"질문": "직무와 관련된 경험과 본인의 역할을 작성해 주세요.", "제한": ""},
                             {"질문": "문제 해결 경험을 작성해 주세요.", "제한": ""}],
-        "추천": {}, "선택": {}, "초안": {}, "버전": {}, "제안": {}, "ai제공자": "", "사용모델": {}, "초안하이라이트": {}, "최종자소서들": [], "최종자소서로드완료": False,
+        "추천": {}, "선택": {}, "초안": {}, "제안": {}, "ai제공자": "", "사용모델": {}, "초안하이라이트": {}, "최종자소서들": [], "최종자소서로드완료": False,
     }
     for 키, 값 in 기본값.items():
         if 키 not in st.session_state:
@@ -1124,8 +1124,7 @@ def _초안_제안_처리(문항번호: int, 문항: dict, 경험들: list[dict]
         본문 = _최대_글자수_자르기(본문, 최대 - len(제목) - 1)
         새본문 = f"{제목}\n{본문}".rstrip()
     추론문장들 = [문장 for 문장 in 추론문장들 if 문장 in 새본문]
-    st.session_state.초안[문항번호] = 새본문
-    st.session_state[편집키] = 새본문
+    _초안_본문_확정(문항번호, 새본문)
     st.session_state.초안하이라이트[문항번호] = 추론문장들
     st.session_state.setdefault("초안상세", {}).setdefault(문항번호, {}).update(
         {"초안": 새본문, "추론문장들": 추론문장들}
@@ -1134,10 +1133,27 @@ def _초안_제안_처리(문항번호: int, 문항: dict, 경험들: list[dict]
     st.session_state["화면알림"] = "제안 내용을 반영해 초안을 다시 작성했습니다. 왼쪽 결과에서 확인해 주세요."
 
 
-def _초안_버전_복원(문항번호: int, 저장본문: str) -> None:
-    """저장된 초안 버전을 편집창에 복원합니다."""
-    st.session_state.초안[문항번호] = 저장본문
-    st.session_state[f"초안입력_{문항번호}"] = 저장본문
+def _초안_본문_확정(문항번호: int, 본문: str) -> None:
+    st.session_state.초안[문항번호] = 본문
+    st.session_state[f"초안입력_{문항번호}"] = 본문
+    st.session_state.setdefault("미저장초안편집", {}).pop(문항번호, None)
+
+
+def _초안_편집값_기록(문항번호: int) -> None:
+    편집값 = st.session_state[f"초안입력_{문항번호}"]
+    임시편집 = st.session_state.setdefault("미저장초안편집", {})
+    if 편집값 == st.session_state.초안.get(문항번호, ""):
+        임시편집.pop(문항번호, None)
+    else:
+        임시편집[문항번호] = 편집값
+
+
+def _초안_직접편집_처리(문항번호: int, 저장: bool) -> None:
+    본문 = (
+        st.session_state[f"초안입력_{문항번호}"]
+        if 저장 else st.session_state.초안.get(문항번호, "")
+    )
+    _초안_본문_확정(문항번호, 본문)
 
 
 def _초안_본문_정리(값: object, 깊이: int = 0) -> str:
@@ -1213,14 +1229,14 @@ def _제안_내용_표시(값: object) -> None:
                 st.write(텍스트)
                 return
         else:
-            st.markdown("**수정 제안 내용**")
             st.write(텍스트)
             return
     if isinstance(값, dict):
         제목변환 = {
             "분석주제": "분석 주제", "분석_주제": "분석 주제", "topic": "분석 주제",
             "기존초안에서확인한점": "기존 초안에서 확인한 점", "현재초안의문제점": "현재 초안에서 확인한 점",
-            "개선방향": "개선 방향", "개선_방향": "개선 방향", "수정제안내용": "수정 제안 내용",
+            "개선방향": "개선 방향", "개선_방향": "개선 방향",
+            "수정제안내용": "제안 내용", "수정 제안 내용": "제안 내용",
             "수정안": "수정 제안 내용", "피드백": "검토 내용", "내용": "제안 내용",
         }
         for 키, 내용 in 값.items():
@@ -1378,9 +1394,8 @@ def _문항별_초안_생성(문항번호들: list[int]) -> None:
                 continue
             추론문장들 = [문장 for 문장 in 추론문장들 if 문장 in 본문]
             작성결과들[문항번호] = {"초안": 본문, "추론문장들": 추론문장들}
-            st.session_state.초안[문항번호] = 본문
+            _초안_본문_확정(문항번호, 본문)
             st.session_state.초안하이라이트[문항번호] = 추론문장들
-            st.session_state[f"초안입력_{문항번호}"] = st.session_state.초안[문항번호]
             _실행_기록("자소서 초안 작성", True, 문항번호, 최종정보.get("모델"), 문체상태)
             성공수 += 1
     if 성공수:
@@ -1409,25 +1424,11 @@ def _작성_화면() -> None:
             if 0 <= i < len(대상추천)
         ]
         _초안_제안_처리(제안반영번호, st.session_state.문항들[제안반영번호], 대상경험들)
-    상세결과들 = st.session_state.get("초안상세", {})
-    for 번호 in range(len(st.session_state.문항들)):
-        편집키 = f"초안입력_{번호}"
-        상세결과 = 상세결과들.get(번호, {})
-        원본문장 = st.session_state.get(편집키, st.session_state.초안.get(번호, 상세결과.get("초안", "")))
-        정리된본문 = _초안_본문_정리(원본문장)
-        st.session_state.초안[번호] = 정리된본문
-        if 편집키 in st.session_state:
-            st.session_state[편집키] = 정리된본문
-        if 상세결과:
-            상세결과["초안"] = _초안_본문_정리(상세결과.get("초안", 정리된본문))
     왼쪽, 오른쪽 = st.columns([1.15, 1], gap="large")
     with 왼쪽:
         st.markdown("### 문항별 초안 결과")
         with st.container(height=700):
             for 번호, 문항항목 in enumerate(st.session_state.문항들):
-                편집키 = f"초안입력_{번호}"
-                if 편집키 in st.session_state:
-                    st.session_state.초안[번호] = st.session_state[편집키]
                 결과항목 = st.session_state.get("초안상세", {}).get(번호, {})
                 본문 = _초안_본문_정리(st.session_state.초안.get(번호, 결과항목.get("초안", "")))
                 with st.container(border=True):
@@ -1449,72 +1450,113 @@ def _작성_화면() -> None:
             st.caption("노란색으로 표시된 문장은 AI가 경험의 맥락을 이어 추론한 표현입니다.")
 
     with 오른쪽:
-        st.markdown("### 초안 수정 및 검토")
-        with st.container(height=700):
-            인덱스 = st.selectbox("대상 문항", range(len(st.session_state.문항들)), format_func=lambda i: f"문항 {i + 1}: {st.session_state.문항들[i].get('질문', '')}")
-            문항 = st.session_state.문항들[인덱스]
-            st.markdown("**선택한 문항**")
-            st.info(문항.get("질문", ""))
-            추천목록 = st.session_state.추천.get(인덱스, [])
-            경험들 = [추천목록[i] for i in st.session_state.선택.get(인덱스, []) if i < len(추천목록)]
-            st.caption(f"선택된 경험 {len(경험들)}개 · 초안 모델: {st.session_state.get('사용모델', {}).get('자소서 초안 작성', '아직 사용 전')}")
-            if 경험들:
-                st.button("현재 문항 초안 다시 작성", key=f"다시작성_{인덱스}", on_click=_초안작성_요청, args=(False, 인덱스), use_container_width=True)
-            초안키 = f"초안입력_{인덱스}"
-            if 초안키 not in st.session_state:
-                st.session_state[초안키] = st.session_state.초안.get(인덱스, "")
-            초안 = st.text_area("초안 (직접 수정 가능)", height=260, key=초안키)
-            st.session_state.초안[인덱스] = 초안
-            최소, 최대 = _문항_글자수_범위(문항)
-            글자수 = len(초안)
-            제한 = 최대 or 문항.get("제한")
-            st.caption(f"현재 공백 포함 {글자수}자" + (f" · 최대 {제한}자" if 제한 else ""))
-            액션 = st.columns(4)
-            for 열, 작업 in zip(액션[:3], ("줄이기", "강조", "반복·불필요 내용 정리")):
-                if 열.button(작업, key=f"수정_{인덱스}_{작업}", use_container_width=True):
-                    결과 = _AI_호출(
-                        "요청한 수정 작업을 초안에 적용하기 전에 검토 내용을 제안하세요. 초안과 경험에 없는 사실은 추가하지 마세요. "
-                        "반드시 JSON 객체로 반환하고, 필드는 '분석 주제', '기존 초안에서 확인한 점', '수정 제안 내용'으로 구성하세요. "
-                        "각 값은 사용자가 이해할 수 있는 구체적인 한국어 문장으로 작성하세요.",
-                        {"작업": 작업, "초안": 초안, "문항": 문항, "경험들": 경험들},
-                        단계="초안 수정·첨삭",
-                        문항번호=인덱스,
-                        지정모델=자소서_작성_모델,
-                    )
-                    if 결과 is not None:
-                        st.session_state.제안[인덱스] = 결과
-            if 액션[3].button("현재 버전 저장", key=f"버전저장_{인덱스}", use_container_width=True):
-                st.session_state.버전.setdefault(인덱스, []).append(초안)
-                st.success("현재 버전을 저장했습니다.")
-            관점 = st.selectbox("검토 관점", ["HR 관점", "실무자 관점", "문항 충족과 근거 확인"])
-            if st.button("검토 피드백 받기", key=f"검토_{인덱스}", use_container_width=True):
-                결과 = _AI_호출(
-                    "지정된 관점에서 초안을 검토하고 수정 의견을 제시하세요. 초안을 대신 고치지 말고 근거 없는 사실을 만들지 마세요. "
-                    "반드시 JSON 객체로 반환하고, 필드는 '분석 주제', '잘된 점', '보완할 점', '근거 확인'으로 구성하세요. "
-                    "각 항목의 내용은 사용자가 이해하기 쉬운 구체적인 한국어 문장으로 작성하세요.",
-                    {"관점": 관점, "초안": 초안, "문항": 문항, "경험들": 경험들},
-                    단계="초안 관점 검토",
-                    문항번호=인덱스,
-                )
-                if 결과 is not None:
-                    st.session_state.제안[인덱스] = 결과
-            if st.session_state.제안.get(인덱스):
-                st.markdown("#### 수정 제안 내용")
-                _제안_내용_표시(st.session_state.제안[인덱스])
-                st.button(
-                    "제안 내용을 반영해 초안 다시 작성",
-                    key=f"제안반영_{인덱스}",
-                    type="primary",
-                    use_container_width=True,
-                    on_click=_초안_제안_반영_요청,
-                    args=(인덱스,),
-                )
-            for 번호, 저장본문 in enumerate(st.session_state.버전.get(인덱스, [])):
-                st.button(f"저장 버전 {번호 + 1} 복원 ({len(저장본문)}자)", key=f"버전복원_{인덱스}_{번호}", on_click=_초안_버전_복원, use_container_width=True, args=(인덱스, 저장본문))
+        _초안_검토_패널()
 
     st.divider()
     if st.button("작성한 내용 최종 저장하기", type="primary", use_container_width=True):
         _최종자소서_저장()
+
+
+def _초안_검토_패널() -> None:
+    st.markdown("### 초안 수정 및 검토")
+    문항들 = st.session_state.문항들
+    문항라벨 = [
+        f"문항 {번호 + 1}: {' '.join(문항.get('질문', '').split())}"
+        for 번호, 문항 in enumerate(문항들)
+    ]
+
+    with st.container(border=True, key="draft-review-options"):
+        st.html("""
+            <style>
+            .st-key-draft-review-options [data-testid="stSelectbox"] input {
+                min-width: 0;
+                text-overflow: ellipsis;
+            }
+            </style>
+        """)
+        인덱스 = st.selectbox("대상 문항", range(len(문항들)), format_func=문항라벨.__getitem__, key="검토대상문항")
+        문항 = 문항들[인덱스]
+
+        추천목록 = st.session_state.추천.get(인덱스, [])
+        경험들 = [추천목록[i] for i in st.session_state.선택.get(인덱스, []) if 0 <= i < len(추천목록)]
+        재생성열, 관점열, 수정열 = st.columns(3, gap="small")
+        재생성열.button(
+            "초안 재생성", key=f"다시작성_{인덱스}", disabled=not 경험들,
+            on_click=_초안작성_요청, args=(False, 인덱스), width="stretch",
+        )
+
+        열린작업 = st.session_state.get("초안검토작업")
+        if 열린작업 and 열린작업[0] != 인덱스:
+            st.session_state.pop("초안검토작업", None)
+            열린작업 = None
+        for 열, 작업 in ((관점열, "관점별 검토"), (수정열, "줄이기 / 강조")):
+            if 열.button(작업, key=f"초안작업_{인덱스}_{작업}", width="stretch"):
+                열린작업 = None if 열린작업 == (인덱스, 작업) else (인덱스, 작업)
+                st.session_state["초안검토작업"] = 열린작업
+
+        관점 = 수정작업 = None
+        실행 = False
+        if 열린작업 and 열린작업[1] == "관점별 검토":
+            관점 = st.radio(
+                "검토 관점", ("HR 관점", "실무자 관점", "문항 충족과 근거 확인"),
+                index=None, horizontal=True, key=f"검토관점_{인덱스}",
+            )
+            실행 = st.button("검토 실행", disabled=관점 is None, key=f"검토_{인덱스}", width="stretch")
+        elif 열린작업:
+            수정작업 = st.radio("수정 방식", ("줄이기", "강조"), index=None, horizontal=True, key=f"수정방식_{인덱스}")
+            실행 = st.button("수정 제안 받기", disabled=수정작업 is None, key=f"수정실행_{인덱스}", width="stretch")
+
+    with st.container(border=True):
+        초안키 = f"초안입력_{인덱스}"
+        저장본문 = st.session_state.초안.get(인덱스, "")
+        if 초안키 not in st.session_state:
+            st.session_state[초안키] = st.session_state.get("미저장초안편집", {}).get(인덱스, 저장본문)
+        초안 = st.text_area(
+            "초안 (직접 수정 가능)", height=300, key=초안키,
+            on_change=_초안_편집값_기록, args=(인덱스,),
+        )
+        _, 최대 = _문항_글자수_범위(문항)
+        st.caption(f"현재 공백 포함 {len(초안)}자" + (f" · 최대 {최대}자" if 최대 else ""))
+        if 초안 != 저장본문:
+            저장열, 폐기열 = st.columns(2)
+            저장열.button(
+                "저장", key=f"초안편집저장_{인덱스}", type="primary", width="stretch",
+                on_click=_초안_직접편집_처리, args=(인덱스, True),
+            )
+            폐기열.button(
+                "변경사항 폐기", key=f"초안편집폐기_{인덱스}", width="stretch",
+                on_click=_초안_직접편집_처리, args=(인덱스, False),
+            )
+
+        if 실행:
+            자료 = {"초안": 초안, "문항": 문항, "경험들": 경험들}
+            if 관점:
+                결과 = _AI_호출(
+                    "지정된 관점에서 초안을 검토하고 수정 의견을 제시하세요. 초안을 대신 고치지 말고 근거 없는 사실을 만들지 마세요. "
+                    "반드시 JSON 객체로 반환하고, 필드는 '분석 주제', '잘된 점', '보완할 점', '근거 확인'으로 구성하세요. "
+                    "각 항목의 내용은 사용자가 이해하기 쉬운 구체적인 한국어 문장으로 작성하세요.",
+                    {"관점": 관점, **자료}, 단계="초안 관점 검토", 문항번호=인덱스,
+                )
+            else:
+                결과 = _AI_호출(
+                    "요청한 수정 작업을 초안에 적용하기 전에 검토 내용을 제안하세요. 초안과 경험에 없는 사실은 추가하지 마세요. "
+                    "반드시 JSON 객체로 반환하고, 필드는 '분석 주제', '기존 초안에서 확인한 점', '수정 제안 내용'으로 구성하세요. "
+                    "각 값은 사용자가 이해할 수 있는 구체적인 한국어 문장으로 작성하세요.",
+                    {"작업": 수정작업, **자료}, 단계="초안 수정·첨삭", 문항번호=인덱스, 지정모델=자소서_작성_모델,
+                )
+            if 결과 is not None:
+                st.session_state.제안[인덱스] = 결과
+                if 열린작업:
+                    st.session_state.pop("초안검토작업", None)
+                    st.rerun()
+
+        if 제안 := st.session_state.제안.get(인덱스):
+            st.markdown("#### 수정 제안 내용")
+            _제안_내용_표시(제안)
+            st.button(
+                "제안 내용을 반영해 초안 다시 작성", key=f"제안반영_{인덱스}", type="primary",
+                width="stretch", on_click=_초안_제안_반영_요청, args=(인덱스,),
+            )
 
 
 def _저장된_자소서_화면() -> None:
