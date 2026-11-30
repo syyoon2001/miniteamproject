@@ -15,6 +15,7 @@ class StageNavigation(unittest.TestCase):
         for current, target in (("공고", "경험"), ("경험", "문체분석"), ("문체분석", "문항·추천")):
             app.button(key=f"단계다음_{current}").click().run()
             self.assertFalse(app.exception)
+            self.assertFalse(app.get("dialog"))
             self.assertEqual(app.session_state["main_tabs"], target)
 
     def test_posting_analysis_and_navigation_keep_saved_context_separate(self):
@@ -31,7 +32,8 @@ class StageNavigation(unittest.TestCase):
         ).run()
         app.button(key="단계다음_공고").click().run()
         self.assertEqual(app.session_state["다음탭예약"], "경험")
-        self.assertFalse(app.warning)
+        self.assertFalse(app.get("dialog"))
+        del app.session_state["다음탭예약"]
 
         app.text_input(key="공고입력주소").set_value("https://example.com/posting")
         app.text_input(key="공고입력직무").set_value("운영")
@@ -41,12 +43,22 @@ class StageNavigation(unittest.TestCase):
         self.assertEqual(app.session_state["공고URL"], "")
         app.text_area(key="공고편집_회사명").set_value("편집한 회사")
         app.button(key="단계다음_공고").click().run()
-        self.assertTrue(app.warning)
-        app.button(key="계속편집_공고").click().run()
+        dialogs = app.get("dialog")
+        self.assertEqual(len(dialogs), 1)
+        self.assertEqual(
+            [message.value for message in dialogs[0].get("markdown")],
+            ["저장하지 않은 변경 사항이 있습니다. 저장 없이 다음 단계로 이동할까요?"],
+        )
         self.assertFalse(app.warning)
+        self.assertNotIn("다음탭예약", app.session_state)
+        app.button(key="계속편집_공고").click().run()
+        self.assertFalse(app.get("dialog"))
+        self.assertNotIn("다음탭예약", app.session_state)
         self.assertEqual(app.text_area(key="공고편집_회사명").value, "편집한 회사")
         app.button(key="단계다음_공고").click().run()
         app.button(key="저장없이이동_공고").click().run()
+        self.assertFalse(app.get("dialog"))
+        self.assertEqual(app.session_state["다음탭예약"], "경험")
         self.assertEqual(app.session_state["공고요약"], {})
         app.button(key="단계저장_공고").click().run()
         self.assertFalse(app.exception)
@@ -72,6 +84,14 @@ class StageNavigation(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(app.session_state["경험들"], [])
         app.text_input(key="임시_0_제목").set_value("편집한 경험")
+        app.button(key="단계다음_경험").click().run()
+        self.assertEqual(len(app.get("dialog")), 1)
+        app.button(key="저장없이이동_경험").click().run()
+        self.assertFalse(app.get("dialog"))
+        self.assertEqual(app.session_state["다음탭예약"], "문체분석")
+        self.assertEqual(app.session_state["경험들"], [])
+        self.assertEqual(app.text_input(key="임시_0_제목").value, "편집한 경험")
+
         app.button(key="단계저장_경험").click().run()
         self.assertTrue(app.error)
         self.assertEqual(app.session_state["경험들"], [])
