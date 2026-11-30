@@ -16,3 +16,6 @@ __pycache__/
 model_test/datasets/
 model_test/results/
 model_test/*.ipynb
+
+# 로컬 저장 파일
+/store/
