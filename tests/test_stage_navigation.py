@@ -27,7 +27,7 @@ class StageNavigation(unittest.TestCase):
             "state.setdefault('지원직무', '')\n"
             "state.setdefault('공고요약', {})\n"
             "with patch.object(ui, '공고_본문_가져오기', return_value='공고 원문'), "
-            "patch.object(ui, 'ai_요청', return_value=({'회사명': '테스트 회사'}, 'mock', 'model')):\n"
+            "patch.object(ui, 'ai_요청', return_value=({'회사명': '테스트 회사', '우대 조건': '[확인 필요]', '공고명': '제외'}, 'mock', 'model')):\n"
             "    ui._공고_화면()\n"
         ).run()
         app.button(key="단계다음_공고").click().run()
@@ -41,6 +41,11 @@ class StageNavigation(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(app.session_state["공고요약"], {})
         self.assertEqual(app.session_state["공고URL"], "")
+        self.assertEqual(
+            [항목.label for 항목 in app.text_area],
+            ["회사명", "지원 직무", "주요 업무", "자격 요건", "우대 조건"],
+        )
+        self.assertEqual(app.text_area(key="공고편집_우대 조건").value, "")
         app.text_area(key="공고편집_회사명").set_value("편집한 회사")
         app.button(key="단계다음_공고").click().run()
         dialogs = app.get("dialog")
@@ -62,7 +67,9 @@ class StageNavigation(unittest.TestCase):
         self.assertEqual(app.session_state["공고요약"], {})
         app.button(key="단계저장_공고").click().run()
         self.assertFalse(app.exception)
-        self.assertEqual(app.session_state["공고요약"], {"회사명": "편집한 회사"})
+        self.assertEqual(app.session_state["공고요약"], {
+            "회사명": "편집한 회사", "지원 직무": "", "주요 업무": "", "자격 요건": "", "우대 조건": "",
+        })
         self.assertEqual(app.session_state["공고URL"], "https://example.com/posting")
         self.assertNotIn("임시공고", app.session_state)
 
