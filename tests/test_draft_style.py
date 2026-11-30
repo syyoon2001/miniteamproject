@@ -12,7 +12,12 @@ import main
 class DraftStyle(unittest.TestCase):
     def test_selected_cards_and_optional_profile_reach_both_requests(self):
         draft = "[안내]\n안내문을 정리했습니다."
-        corrected = "[안내]\n참석자를 위해 안내문을 정리했습니다."
+        추론 = "참석자가 혼란을 겪지 않도록 돕고 싶었습니다."
+        corrected = f"[안내]\n안내문을 정리했습니다. {추론}"
+        corrected_response = f"[안내]\n안내문을 정리했습니다. <추론>{추론}</추론>[확인 필요]"
+        prompt_dir = main.폴더 / "model_test" / "prompts"
+        base_prompt = (prompt_dir / "essay_writing.txt").read_text(encoding="utf-8")
+        style_prompt = (prompt_dir / "essay_style_addon.txt").read_text(encoding="utf-8")
         cards = [
             {"_id": "first", "제목": "행사 운영", "행동": "안내문 작성"},
             {"_id": "skip", "제목": "선택하지 않은 경험"},
@@ -53,10 +58,11 @@ class DraftStyle(unittest.TestCase):
                     create = openai.return_value.responses.create
                     create.side_effect = [
                         SimpleNamespace(output_text=draft, model="initial-model"),
-                        SimpleNamespace(output_text=corrected, model="correction-model"),
+                        SimpleNamespace(output_text=corrected_response, model="correction-model"),
                     ]
                     main._문항별_초안_생성([0])
                 self.assertEqual(state.초안[0], corrected)
+                self.assertEqual(state.초안하이라이트[0], [추론])
                 self.assertEqual(create.call_count, 2)
                 (entry,) = session_values["실행로그"]
                 self.assertEqual(entry["모델"], "OpenAI · correction-model")
@@ -73,11 +79,16 @@ class DraftStyle(unittest.TestCase):
                     self.assertEqual(call.kwargs["model"], "gpt-6.1-terra")
                     self.assertEqual(call.kwargs["reasoning"], {"effort": "medium"})
                     request = json.loads(call.kwargs["input"])
+                    self.assertTrue(request["작업"].startswith(base_prompt))
+                    self.assertIn("<추론>문장</추론>", request["작업"])
+                    self.assertNotIn("[확인 필요]", call.kwargs["instructions"])
                     self.assertEqual(request["자료"][key], expected_cards)
                     self.assertEqual(request["자료"][posting_key], state.공고요약)
                     if profile_state == "valid":
+                        self.assertIn(style_prompt, request["작업"])
                         self.assertEqual(request["자료"]["문체프로필"], profile)
                         self.assertIn("어휘, 어조, 문장 구조, 문단 구성에만", request["작업"])
                         self.assertIn("사실은 제공된 공고 정보와 선택 경험 카드에 근거", request["작업"])
                     else:
+                        self.assertNotIn(style_prompt, request["작업"])
                         self.assertNotIn("문체프로필", request["자료"])
