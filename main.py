@@ -16,6 +16,7 @@ import tempfile
 import textwrap
 import uuid
 from collections import defaultdict
+from contextlib import contextmanager
 from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import Path
@@ -785,6 +786,79 @@ def _실행_기록(작업, 성공, 문항번호=None, 모델=None, 문체=None):
     del 로그[20:]
 
 
+def _로딩_상태(화면: str) -> dict | None:
+    요청 = st.session_state.get("로딩상태")
+    return 요청 if isinstance(요청, dict) and 요청["화면"] == 화면 else None
+
+
+def _로딩_버튼(기본문구, 진행문구, *, 키, 진행중=False, 비활성=False, 위치=None, **옵션) -> bool:
+    위치 = st if 위치 is None else 위치
+    구획키 = f"ai-action-{키.encode('utf-8').hex()}"
+    클릭 = 위치.container(key=구획키).button(
+        진행문구 if 진행중 else 기본문구, key=키,
+        disabled=비활성 or 진행중 or bool(st.session_state.get("로딩상태")), **옵션,
+    )
+    if 진행중:
+        선택자 = f'.st-key-{구획키} [data-testid="stButton"] button:disabled'
+        # 스타일만 있는 HTML은 Streamlit에서 레이아웃 공간을 차지하지 않습니다.
+        st.html(f"""
+            <style>
+            {선택자} {{
+                opacity: 1 !important;
+                background-color: #FFFFFF !important;
+                border-color: #D9D9DF !important;
+                color: #9CA3AF !important;
+            }}
+            {선택자} p {{ color: #9CA3AF !important; }}
+            </style>
+        """)
+    return 클릭
+
+
+def _로딩_요청(화면: str, 작업: str, 문항번호: int | None = None, **자료) -> None:
+    if not st.session_state.get("로딩상태"):
+        st.session_state["로딩상태"] = {"화면": 화면, "작업": 작업, "문항번호": 문항번호, "자료": 자료}
+        st.rerun()
+
+
+def _작업_알림(종류: str, 문구: str) -> None:
+    요청 = st.session_state.get("로딩상태")
+    if isinstance(요청, dict) and 요청.get("실행중"):
+        요청.setdefault("알림", []).append((종류, 문구))
+    else:
+        getattr(st, 종류)(문구)
+
+
+def _로딩_화면_준비(화면: str) -> dict | None:
+    알림들 = st.session_state.get("로딩알림", {})
+    요청 = _로딩_상태(화면)
+    # 알림 유무에 따라 아래 버튼의 렌더링 위치가 바뀌지 않도록 합니다.
+    with st.container():
+        for 종류, 문구 in 알림들.pop(화면, []):
+            getattr(st, 종류)(문구)
+        if 요청 and 요청.get("실행중"):
+            # 다른 위젯이 재실행을 일으키면 Streamlit이 기존 실행을 중단할 수 있습니다.
+            st.session_state.pop("로딩상태", None)
+            st.warning(f"화면이 다시 실행되어 {요청['작업']} 작업이 중단됐습니다. 다시 시도해 주세요.")
+            return None
+    return 요청
+
+
+@contextmanager
+def _로딩_실행(요청: dict):
+    요청["실행중"] = True
+    try:
+        yield
+    except Exception as 오류:
+        _작업_알림("error", f"{요청['작업']} 실패 · {오류}")
+    finally:
+        if st.session_state.get("로딩상태") is 요청:
+            if 알림 := 요청.get("알림"):
+                st.session_state.setdefault("로딩알림", {}).setdefault(요청["화면"], []).extend(알림)
+            st.session_state.pop("로딩상태", None)
+            st.rerun()
+
+
 def _AI_호출(작업: str, 자료: dict, JSON출력: bool = True, 단계: str = "AI 작업", *,
             문항번호: int | None = None, 호출정보: dict | None = None,
             지정모델: tuple[str, str] | None = None,
@@ -798,7 +872,7 @@ def _AI_호출(작업: str, 자료: dict, JSON출력: bool = True, 단계: str =
             _모델_기록(단계, *지정모델)
         if 호출정보 is None:
             _실행_기록(단계, False, 문항번호, 정보.get("모델"))
-        st.error(f"{단계} 실패 · {오류}" if 지정모델 else str(오류))
+        _작업_알림("error", f"{단계} 실패 · {오류}" if 지정모델 else str(오류))
         return None
     st.session_state.ai제공자 = 제공자
     _모델_기록(단계, 제공자, 모델)
@@ -854,19 +928,24 @@ def _공고_추출값_정리(값: object) -> str:
 
 def _공고_화면() -> None:
     st.subheader("채용공고 분석")
+    로딩 = _로딩_화면_준비("공고")
     주소 = st.text_input("공고 링크", value=st.session_state.공고URL, placeholder="https://", key="공고입력주소").strip()
     직무 = st.text_input("지원할 직무 또는 모집 분야", value=st.session_state.지원직무, placeholder="예: 콘텐츠 마케팅", key="공고입력직무").strip()
-    분석 = st.button("채용 공고 분석하기", type="primary")
+    분석 = _로딩_버튼("채용 공고 분석하기", "공고 분석 중...", 키="공고분석실행", 진행중=bool(로딩), type="primary")
     if 분석:
         st.session_state.pop("임시공고", None)
         for 키 in list(st.session_state):
             if 키.startswith("공고편집_"):
                 del st.session_state[키]
-        호출정보 = {}
         if not 주소 or not 직무:
             _실행_기록("공고 분석", False)
             st.error("공고 링크와 지원할 직무를 모두 입력해 주세요.")
         else:
+            _로딩_요청("공고", "공고 분석", 주소=주소, 직무=직무)
+    if 로딩:
+        with _로딩_실행(로딩):
+            주소, 직무 = 로딩["자료"]["주소"], 로딩["자료"]["직무"]
+            호출정보 = {}
             try:
                 공고자료 = 공고_본문_가져오기(주소, 이미지URL포함=True)
                 본문, 이미지URL목록 = 공고자료 if isinstance(공고자료, tuple) else (공고자료, [])
@@ -920,7 +999,7 @@ def _공고_화면() -> None:
                 if 호출정보.get("모델"):
                     _모델_기록("공고 분석", *공고_추출_모델)
                 _실행_기록("공고 분석", False, 모델=호출정보.get("모델"))
-                st.error(f"공고 분석 실패 · {오류}")
+                _작업_알림("error", f"공고 분석 실패 · {오류}")
     임시 = st.session_state.get("임시공고")
     확정 = st.session_state.공고요약
     저장값 = {키: str(확정.get(키, "")) for 키 in 공고분석_필드} if 확정 else {}
@@ -961,26 +1040,36 @@ def _경험_화면() -> None:
     if 접을카드 := st.session_state.pop("접을경험카드", None):
         st.session_state[접을카드] = False
     st.subheader("경험 추가 및 보관함")
+    로딩 = _로딩_화면_준비("경험")
     입력본문 = st.text_area("경험 자료 직접 입력", height=140, placeholder="프로젝트, 업무, 맡은 역할, 행동, 결과를 적어 주세요.")
     파일들 = st.file_uploader(
         "자기소개서·포트폴리오 등 참고 자료 첨부",
         accept_multiple_files=True,
         help="업로드 확장자 제한은 없습니다. PDF, HWP/HWPX, DOCX, XLS/XLSX, PPTX, TXT/MD/CSV의 텍스트를 읽습니다.",
     )
-    추출 = st.button("경험 카드 초안 만들기", type="primary")
+    추출 = _로딩_버튼("경험 카드 초안 만들기", "초안 만드는 중...", 키="경험분석실행", 진행중=bool(로딩), type="primary")
     입력 = (입력본문.strip(), _자료_파일_목록(파일들))
     if 추출:
         본문조각 = [입력본문.strip()] if 입력본문.strip() else []
+        읽기경고 = []
         for 파일 in 파일들 or []:
             try:
                 본문조각.append(_파일_텍스트_추출(파일))
             except Exception as 오류:
-                st.warning(f"{파일.name}: {오류}")
+                읽기경고.append(f"{파일.name}: {오류}")
         본문 = "\n".join(본문조각)
-        if not 본문:
+        if not 본문.strip():
+            for 경고 in 읽기경고:
+                st.warning(경고)
             _실행_기록("경험 자료 분석", False)
             st.error("경험 내용을 입력하거나 읽을 수 있는 자료 파일을 첨부해 주세요.")
         else:
+            _로딩_요청("경험", "경험 자료 분석", 본문=본문[:60000], 입력=입력, 읽기경고=읽기경고)
+    if 로딩:
+        with _로딩_실행(로딩):
+            자료 = 로딩["자료"]
+            for 경고 in 자료["읽기경고"]:
+                _작업_알림("warning", 경고)
             작업 = (
                 "자기소개서, 포트폴리오, 경력기술서 등 입력 자료 전체를 읽고 서로 다른 프로젝트·업무·활동 경험을 각각 분리하세요. "
                 "자료 하나에 경험이 여러 개면 하나로 합치지 말고 빠짐없이 경험들 배열의 별도 항목으로 만드세요. "
@@ -989,7 +1078,7 @@ def _경험_화면() -> None:
                 "자료에서 읽을 수 없거나 확인할 수 없는 항목은 빈 문자열로 반환하세요. 대괄호 안내 문구나 자리표시자는 넣지 마세요. "
                 "반환 형식은 {경험들:[{제목,회사명,기간,역할,상황,과제,행동,결과,배운점}]}이며 각 값은 문자열입니다."
             )
-            결과 = _AI_호출(작업, {"자료": 본문[:60000]}, 단계="경험 자료 분석", 미확인값_공란=True)
+            결과 = _AI_호출(작업, {"자료": 자료["본문"]}, 단계="경험 자료 분석", 미확인값_공란=True)
             if 결과 is not None:
                 경험들 = 결과.get("경험들", [결과])
                 if not isinstance(경험들, list):
@@ -1008,7 +1097,7 @@ def _경험_화면() -> None:
                         if 키.startswith("임시_"):
                             del st.session_state[키]
                     st.session_state.임시경험들 = 정리된경험들
-                    st.session_state.임시경험입력 = 입력
+                    st.session_state.임시경험입력 = 자료["입력"]
     추가카드 = []
     if 임시 := st.session_state.get("임시경험들"):
         st.markdown("#### 확인할 경험 초안")
@@ -1180,6 +1269,7 @@ def _문체_프로필_저장(경로: Path, 기록: dict) -> None:
 
 def _문체_분석_화면() -> None:
     st.subheader("문체분석")
+    로딩 = _로딩_화면_준비("문체")
     경로 = 프로젝트_저장폴더 / "style_profile.json"
     try:
         기록 = _문체_프로필_불러오기(경로)
@@ -1193,7 +1283,7 @@ def _문체_분석_화면() -> None:
         key="문체분석파일",
     )
     입력 = _자료_파일_목록(파일들)
-    if st.button("문체 분석", type="primary", disabled=not 파일들):
+    if _로딩_버튼("문체 분석하기", "문체 분석 중...", 키="문체분석실행", 진행중=bool(로딩), 비활성=not 파일들, type="primary"):
         샘플들 = []
         for 파일 in 파일들:
             try:
@@ -1215,27 +1305,31 @@ def _문체_분석_화면() -> None:
                 st.session_state.pop("임시문체입력", None)
                 _실행_기록("저장된 문체 프로필 불러오기", True)
             else:
-                호출정보 = {}
-                try:
-                    프로필 = _문체_분석(샘플들, 호출정보=호출정보)
-                except Exception:
-                    모델 = 호출정보.get("모델")
-                    if 모델:
-                        _모델_기록("문체 분석", "OpenAI", 모델)
-                    _실행_기록("문체 분석", False, 모델=f"OpenAI · {모델}" if 모델 else None)
-                    st.error("문체 분석에 실패했습니다. OpenAI 설정과 업로드 파일을 확인한 뒤 다시 시도해 주세요.")
-                else:
-                    모델 = 호출정보.get("모델", 문체_분석_모델)
-                    새기록 = {
-                        "profile": {항목: 프로필[항목] for 항목 in 문체_분석_항목},
-                        "sample_hash": 식별자,
-                        "model": 모델,
-                        "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-                    }
-                    st.session_state.임시문체프로필 = 새기록
-                    st.session_state.임시문체입력 = 입력
+                _로딩_요청("문체", "문체 분석", 샘플들=샘플들, 식별자=식별자, 입력=입력)
+    if 로딩:
+        with _로딩_실행(로딩):
+            자료 = 로딩["자료"]
+            호출정보 = {}
+            try:
+                프로필 = _문체_분석(자료["샘플들"], 호출정보=호출정보)
+            except Exception:
+                모델 = 호출정보.get("모델")
+                if 모델:
                     _모델_기록("문체 분석", "OpenAI", 모델)
-                    _실행_기록("문체 분석", True, 모델=f"OpenAI · {모델}")
+                _실행_기록("문체 분석", False, 모델=f"OpenAI · {모델}" if 모델 else None)
+                _작업_알림("error", "문체 분석에 실패했습니다. OpenAI 설정과 업로드 파일을 확인한 뒤 다시 시도해 주세요.")
+            else:
+                모델 = 호출정보.get("모델", 문체_분석_모델)
+                새기록 = {
+                    "profile": {항목: 프로필[항목] for 항목 in 문체_분석_항목},
+                    "sample_hash": 자료["식별자"],
+                    "model": 모델,
+                    "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+                }
+                st.session_state.임시문체프로필 = 새기록
+                st.session_state.임시문체입력 = 자료["입력"]
+                _모델_기록("문체 분석", "OpenAI", 모델)
+                _실행_기록("문체 분석", True, 모델=f"OpenAI · {모델}")
 
     임시 = st.session_state.get("임시문체프로필")
     표시 = 임시 or 기록
@@ -1318,11 +1412,6 @@ def _초안작성_요청(전체문항: bool, 문항번호: int | None) -> None:
     st.session_state["main_tabs"] = "작성·검토"
 
 
-def _초안_제안_반영_요청(문항번호: int) -> None:
-    """버튼 콜백에서 제안 반영을 예약해 위젯 생성 전에 처리하게 합니다."""
-    st.session_state["초안제안반영요청"] = 문항번호
-
-
 문체_비교_지시 = (
     "자료의 '초안' 본문을 저장된 '문체프로필'과 비교하세요. "
     "어휘, 어조, 문장 길이, 종결 표현, 문단 구성을 확인하되 눈에 띄는 차이만 적으세요. "
@@ -1377,14 +1466,15 @@ def _초안_문체_재검토(문항번호: int, 본문: str) -> None:
         재검토결과[문항번호] = {"초안": 본문, "문체 비교": 검토["문체 비교"]}
 
 
-def _초안_제안_처리(문항번호: int, 문항: dict, 경험들: list[dict]) -> None:
+def _초안_제안_처리(문항번호: int, 문항: dict, 경험들: list[dict], *, 기존초안: str | None = None) -> None:
     """현재 초안과 제안을 함께 AI에 전달해 완성 초안을 다시 작성합니다."""
     제안 = st.session_state.제안.get(문항번호)
     if not 제안:
-        st.warning("먼저 수정 제안을 받아 주세요.")
+        _작업_알림("warning", "먼저 수정 제안을 받아 주세요.")
         return
     편집키 = f"초안입력_{문항번호}"
-    기존초안 = st.session_state.get(편집키, st.session_state.초안.get(문항번호, ""))
+    if 기존초안 is None:
+        기존초안 = st.session_state.get(편집키, st.session_state.초안.get(문항번호, ""))
     최소, 최대 = _문항_글자수_범위(문항)
     목표글자수 = 최대 or (최소 or 700)
     작성지시문 = 자소서_작성_지시문.format(
@@ -1423,7 +1513,7 @@ def _초안_제안_처리(문항번호: int, 문항: dict, 경험들: list[dict]
         return
     새본문, 추론문장들 = _초안_제목과_추론_분리(결과.get("초안", ""))
     if not 새본문 or 새본문 == "[경험을 직무 역량으로 연결한 과정]":
-        st.error("수정된 전체 초안을 받지 못했습니다. 기존 초안은 그대로 유지했습니다.")
+        _작업_알림("error", "수정된 전체 초안을 받지 못했습니다. 기존 초안은 그대로 유지했습니다.")
         return
     if 최대 and len(새본문) > 최대:
         제목, _, 본문 = 새본문.partition("\n")
@@ -1445,7 +1535,11 @@ def _초안_제안_처리(문항번호: int, 문항: dict, 경험들: list[dict]
 
 def _초안_본문_확정(문항번호: int, 본문: str) -> None:
     st.session_state.초안[문항번호] = 본문
-    st.session_state[f"초안입력_{문항번호}"] = 본문
+    로딩 = _로딩_상태("초안")
+    if 로딩 and 로딩.get("실행중"):
+        st.session_state.setdefault("초안편집갱신", {})[문항번호] = 본문
+    else:
+        st.session_state[f"초안입력_{문항번호}"] = 본문
     st.session_state.setdefault("미저장초안편집", {}).pop(문항번호, None)
 
 
@@ -1648,7 +1742,7 @@ def _문항별_초안_생성(문항번호들: list[int]) -> None:
         기본지시 = (프롬프트폴더 / "essay_writing.txt").read_text(encoding="utf-8")
         문체지시 = _문체_반영_지시(엄격=True) if 기록 else ""
     except (OSError, UnicodeError):
-        st.error("초안 작성 지시 파일을 읽지 못했습니다. model_test/prompts 폴더를 확인해 주세요.")
+        _작업_알림("error", "초안 작성 지시 파일을 읽지 못했습니다. model_test/prompts 폴더를 확인해 주세요.")
         return
     출력지시 = (
         "앱 출력 형식: 위 지시의 문항 분석, 작성 전략과 검토 결과는 내부 검토에만 사용하세요. "
@@ -1672,7 +1766,7 @@ def _문항별_초안_생성(문항번호들: list[int]) -> None:
         ]
         if not 경험들:
             _실행_기록("자소서 초안 작성", False, 문항번호, 문체=문체상태 if not 기록 else None)
-            st.error(f"문항 {문항번호 + 1}: 사용할 경험이 선택되지 않았습니다.")
+            _작업_알림("error", f"문항 {문항번호 + 1}: 사용할 경험이 선택되지 않았습니다.")
             continue
         자료 = {
             "기업정보": st.session_state.공고요약,
@@ -1770,7 +1864,7 @@ def _문항별_초안_생성(문항번호들: list[int]) -> None:
         _실행_기록("자소서 초안 작성", True, 문항번호, 최종정보.get("모델"), 문체상태)
         성공수 += 1
     if 성공수 < len(문항번호들):
-        st.warning("일부 문항은 초안을 만들지 못했습니다. 문항·선택 경험 또는 API 설정을 확인해 다시 작성해 주세요.")
+        _작업_알림("warning", "일부 문항은 초안을 만들지 못했습니다. 문항·선택 경험 또는 API 설정을 확인해 다시 작성해 주세요.")
 
 
 def _작성_화면() -> None:
@@ -1783,15 +1877,6 @@ def _작성_화면() -> None:
     if not st.session_state.문항들:
         st.info("먼저 문항을 추가해 주세요.")
         return
-    제안반영번호 = st.session_state.pop("초안제안반영요청", None)
-    if 제안반영번호 is not None and 0 <= 제안반영번호 < len(st.session_state.문항들):
-        대상추천 = st.session_state.추천.get(제안반영번호, [])
-        대상경험들 = [
-            대상추천[i]
-            for i in st.session_state.선택.get(제안반영번호, [])
-            if 0 <= i < len(대상추천)
-        ]
-        _초안_제안_처리(제안반영번호, st.session_state.문항들[제안반영번호], 대상경험들)
     재검토번호 = st.session_state.pop("초안문체재검토요청", None)
     if 재검토번호 is not None and 0 <= 재검토번호 < len(st.session_state.문항들):
         _초안_문체_재검토(재검토번호, st.session_state.초안.get(재검토번호, ""))
@@ -1838,6 +1923,9 @@ def _작성_화면() -> None:
 
 def _초안_검토_패널() -> None:
     st.markdown("### 초안 수정 및 검토")
+    로딩 = _로딩_화면_준비("초안")
+    for 번호, 본문 in st.session_state.pop("초안편집갱신", {}).items():
+        st.session_state[f"초안입력_{번호}"] = 본문
     문항들 = st.session_state.문항들
     문항라벨 = [
         f"문항 {번호 + 1}: {' '.join(문항.get('질문', '').split())}"
@@ -1853,23 +1941,30 @@ def _초안_검토_패널() -> None:
             }
             </style>
         """)
-        인덱스 = st.selectbox("대상 문항", range(len(문항들)), format_func=문항라벨.__getitem__, key="검토대상문항")
+        인덱스 = st.selectbox(
+            "대상 문항", range(len(문항들)), format_func=문항라벨.__getitem__, key="검토대상문항", disabled=bool(로딩),
+        )
         문항 = 문항들[인덱스]
+        로딩작업 = 로딩["작업"] if 로딩 and 로딩["문항번호"] == 인덱스 else ""
 
         추천목록 = st.session_state.추천.get(인덱스, [])
         경험들 = [추천목록[i] for i in st.session_state.선택.get(인덱스, []) if 0 <= i < len(추천목록)]
         재생성열, 관점열, 수정열 = st.columns(3, gap="small")
-        재생성열.button(
-            "초안 재생성", key=f"다시작성_{인덱스}", disabled=not 경험들,
-            on_click=_초안작성_요청, args=(False, 인덱스), width="stretch",
-        )
+        if _로딩_버튼(
+            "초안 재생성", "수정 중...", 키=f"다시작성_{인덱스}", 비활성=not 경험들,
+            진행중=로딩작업 in ("초안 재생성", "수정 제안", "제안 반영"), 위치=재생성열, width="stretch",
+        ):
+            if 문항.get("질문", "").strip():
+                _로딩_요청("초안", "초안 재생성", 인덱스)
+            else:
+                st.warning("문항을 입력해 주세요.")
 
         열린작업 = st.session_state.get("초안검토작업")
         if 열린작업 and 열린작업[0] != 인덱스:
             st.session_state.pop("초안검토작업", None)
             열린작업 = None
         for 열, 작업 in ((관점열, "관점별 검토"), (수정열, "줄이기 / 강조")):
-            if 열.button(작업, key=f"초안작업_{인덱스}_{작업}", width="stretch"):
+            if 열.button(작업, key=f"초안작업_{인덱스}_{작업}", disabled=bool(로딩), width="stretch"):
                 열린작업 = None if 열린작업 == (인덱스, 작업) else (인덱스, 작업)
                 st.session_state["초안검토작업"] = 열린작업
 
@@ -1878,12 +1973,20 @@ def _초안_검토_패널() -> None:
         if 열린작업 and 열린작업[1] == "관점별 검토":
             관점 = st.radio(
                 "검토 관점", ("HR 관점", "실무자 관점", "문항 충족과 근거 확인"),
-                index=None, horizontal=True, key=f"검토관점_{인덱스}",
+                index=None, horizontal=True, key=f"검토관점_{인덱스}", disabled=bool(로딩),
             )
-            실행 = st.button("검토 실행", disabled=관점 is None, key=f"검토_{인덱스}", width="stretch")
+            실행 = _로딩_버튼(
+                "검토 실행", "검토 중...", 키=f"검토_{인덱스}", 비활성=관점 is None,
+                진행중=로딩작업 == "관점별 검토", width="stretch",
+            )
         elif 열린작업:
-            수정작업 = st.radio("수정 방식", ("줄이기", "강조"), index=None, horizontal=True, key=f"수정방식_{인덱스}")
-            실행 = st.button("수정 제안 받기", disabled=수정작업 is None, key=f"수정실행_{인덱스}", width="stretch")
+            수정작업 = st.radio(
+                "수정 방식", ("줄이기", "강조"), index=None, horizontal=True, key=f"수정방식_{인덱스}", disabled=bool(로딩),
+            )
+            실행 = _로딩_버튼(
+                "수정 제안 받기", "수정 중...", 키=f"수정실행_{인덱스}", 비활성=수정작업 is None,
+                진행중=로딩작업 == "수정 제안", width="stretch",
+            )
 
     with st.container(border=True):
         초안키 = f"초안입력_{인덱스}"
@@ -1892,7 +1995,7 @@ def _초안_검토_패널() -> None:
             st.session_state[초안키] = st.session_state.get("미저장초안편집", {}).get(인덱스, 저장본문)
         초안 = st.text_area(
             "초안 (직접 수정 가능)", height=300, key=초안키,
-            on_change=_초안_편집값_기록, args=(인덱스,),
+            on_change=_초안_편집값_기록, args=(인덱스,), disabled=bool(로딩),
         )
         _, 최대 = _문항_글자수_범위(문항)
         st.caption(f"현재 공백 포함 {len(초안)}자" + (f" · 최대 {최대}자" if 최대 else ""))
@@ -1900,45 +2003,21 @@ def _초안_검토_패널() -> None:
             저장열, 폐기열 = st.columns(2)
             저장열.button(
                 "저장", key=f"초안편집저장_{인덱스}", type="primary", width="stretch",
-                on_click=_초안_직접편집_처리, args=(인덱스, True),
+                on_click=_초안_직접편집_처리, args=(인덱스, True), disabled=bool(로딩),
             )
             폐기열.button(
                 "변경사항 폐기", key=f"초안편집폐기_{인덱스}", width="stretch",
-                on_click=_초안_직접편집_처리, args=(인덱스, False),
+                on_click=_초안_직접편집_처리, args=(인덱스, False), disabled=bool(로딩),
             )
 
         if 실행:
-            자료 = {"초안": 초안, "문항": 문항, "경험들": 경험들}
-            if 관점:
-                작업지시 = (
-                    "지정된 관점에서 초안을 검토하고 수정 의견을 제시하세요. 초안을 대신 고치지 말고 근거 없는 사실을 만들지 마세요. "
-                    "반드시 JSON 객체로 반환하고, 기본 필드는 '분석 주제', '잘된 점', '보완할 점', '근거 확인'으로 구성하세요. "
-                    "각 항목의 내용은 사용자가 이해하기 쉬운 구체적인 한국어 문장으로 작성하세요."
-                )
-                if 프로필 := _문체_검토_프로필():
-                    자료["문체프로필"] = 프로필
-                    작업지시 += "\n\n" + 문체_비교_지시
-                결과 = _AI_호출(
-                    작업지시, {"관점": 관점, **자료}, 단계="초안 관점 검토", 문항번호=인덱스,
+            if 초안.strip():
+                _로딩_요청(
+                    "초안", "관점별 검토" if 관점 else "수정 제안", 인덱스,
+                    초안=초안, 문항=문항, 경험들=경험들, 관점=관점, 수정작업=수정작업,
                 )
             else:
-                수정지시 = (
-                    "요청한 수정 작업을 초안에 적용하기 전에 검토 내용을 제안하세요. 초안과 경험에 없는 사실은 추가하지 마세요. "
-                    "반드시 JSON 객체로 반환하고, 필드는 '분석 주제', '기존 초안에서 확인한 점', '수정 제안 내용'으로 구성하세요. "
-                    "각 값은 사용자가 이해할 수 있는 구체적인 한국어 문장으로 작성하세요."
-                )
-                if 프로필 := _문체_검토_프로필():
-                    자료["문체프로필"] = 프로필
-                    수정지시 += " 자료에 제공된 '문체프로필'(어휘, 어조, 문장 길이, 종결 표현, 문단 구성)을 해치지 않는 방향으로 수정 제안을 작성하세요."
-                결과 = _AI_호출(
-                    수정지시,
-                    {"작업": 수정작업, **자료}, 단계="초안 수정·첨삭", 문항번호=인덱스, 지정모델=자소서_작성_모델,
-                )
-            if 결과 is not None:
-                st.session_state.제안[인덱스] = 결과
-                if 열린작업:
-                    st.session_state.pop("초안검토작업", None)
-                    st.rerun()
+                st.warning("검토하거나 수정할 초안을 입력해 주세요.")
 
         재검토 = st.session_state.get("문체재검토결과", {}).get(인덱스)
         if 재검토 and 재검토["초안"] == 초안:
@@ -1951,10 +2030,62 @@ def _초안_검토_패널() -> None:
         if 제안 := st.session_state.제안.get(인덱스):
             st.markdown("#### 수정 제안 내용")
             _제안_내용_표시(제안)
-            st.button(
-                "제안 내용을 반영해 초안 다시 작성", key=f"제안반영_{인덱스}", type="primary",
-                width="stretch", on_click=_초안_제안_반영_요청, args=(인덱스,),
-            )
+            if _로딩_버튼(
+                "제안 내용을 반영해 초안 다시 작성", "수정 중...", 키=f"제안반영_{인덱스}", type="primary",
+                진행중=로딩작업 == "제안 반영", width="stretch",
+            ):
+                if 초안.strip():
+                    _로딩_요청("초안", "제안 반영", 인덱스, 초안=초안, 문항=문항, 경험들=경험들)
+                else:
+                    st.warning("제안을 반영할 초안을 입력해 주세요.")
+
+    if 로딩:
+        with _로딩_실행(로딩):
+            번호 = 로딩["문항번호"]
+            작업 = 로딩["작업"]
+            자료 = 로딩["자료"]
+            if "초안" in 자료:
+                st.session_state.setdefault("초안편집갱신", {})[번호] = 자료["초안"]
+            if 작업 == "초안 재생성":
+                _문항별_초안_생성([번호])
+            elif 작업 == "제안 반영":
+                _초안_제안_처리(번호, 자료["문항"], 자료["경험들"], 기존초안=자료["초안"])
+            else:
+                _초안_검토_실행(번호, **자료)
+
+
+def _초안_검토_실행(번호: int, 초안: str, 문항: dict, 경험들: list[dict], 관점, 수정작업) -> None:
+    자료 = {"초안": 초안, "문항": 문항, "경험들": 경험들}
+    프로필 = _문체_검토_프로필()
+    if 프로필:
+        자료["문체프로필"] = 프로필
+    if 관점:
+        작업지시 = (
+            "지정된 관점에서 초안을 검토하고 수정 의견을 제시하세요. 초안을 대신 고치지 말고 근거 없는 사실을 만들지 마세요. "
+            "반드시 JSON 객체로 반환하고, 기본 필드는 '분석 주제', '잘된 점', '보완할 점', '근거 확인'으로 구성하세요. "
+            "각 항목의 내용은 사용자가 이해하기 쉬운 구체적인 한국어 문장으로 작성하세요."
+        )
+        if 프로필:
+            작업지시 += "\n\n" + 문체_비교_지시
+        결과 = _AI_호출(
+            작업지시, {"관점": 관점, **자료}, 단계="초안 관점 검토", 문항번호=번호,
+        )
+    else:
+        작업지시 = (
+            "요청한 수정 작업을 초안에 적용하기 전에 검토 내용을 제안하세요. 초안과 경험에 없는 사실은 추가하지 마세요. "
+            "반드시 JSON 객체로 반환하고, 필드는 '분석 주제', '기존 초안에서 확인한 점', '수정 제안 내용'으로 구성하세요. "
+            "각 값은 사용자가 이해할 수 있는 구체적인 한국어 문장으로 작성하세요."
+        )
+        if 프로필:
+            작업지시 += " 자료에 제공된 '문체프로필'(어휘, 어조, 문장 길이, 종결 표현, 문단 구성)을 해치지 않는 방향으로 수정 제안을 작성하세요."
+        결과 = _AI_호출(
+            작업지시, {"작업": 수정작업, **자료}, 단계="초안 수정·첨삭", 문항번호=번호, 지정모델=자소서_작성_모델,
+        )
+    if 결과 is not None:
+        st.session_state.제안[번호] = 결과
+        열린작업 = st.session_state.get("초안검토작업")
+        if 열린작업 and 열린작업[0] == 번호:
+            st.session_state.pop("초안검토작업", None)
 
 
 def _저장된_자소서_화면() -> None:
