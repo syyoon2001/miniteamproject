@@ -63,6 +63,41 @@ class StageNavigation(unittest.TestCase):
         self.assertEqual(app.session_state["공고요약"]["회사명"], "테스트 회사")
         self.assertEqual(app.session_state["저장내역"], ["경험", "문체"])
 
+    def test_final_save_opens_saved_applications_only_on_success(self):
+        app = AppTest.from_string(dedent("""
+            from unittest.mock import patch
+            import main as ui
+
+            state = ui.st.session_state
+            if '최종저장실패' not in state:
+                state.최종저장실패 = True
+                state.다음탭예약 = '작성·검토'
+                state.문항들 = [{'질문': '경험을 설명하세요.'}]
+                state.초안 = {0: '[제목]\\n최종 답변입니다.'}
+
+            def save():
+                if state.최종저장실패:
+                    raise OSError('쓰기 실패')
+
+            with patch.object(ui, '_경험_CSV_불러오기', return_value=[]), patch.object(
+                ui, '_최종자소서_JSON_불러오기', return_value=[]
+            ), patch.object(ui, '_문체_프로필_불러오기', return_value=None), patch.object(
+                ui, '_최종자소서_JSON_저장', side_effect=save
+            ):
+                ui.main()
+        """)).run()
+        next(버튼 for 버튼 in app.button if 버튼.label == "작성한 내용 최종 저장하기").click().run()
+        self.assertEqual(app.session_state["main_tabs"], "작성·검토")
+        self.assertEqual([오류.value for 오류 in app.error], ["쓰기 실패"])
+        self.assertEqual(app.session_state["최종자소서들"], [])
+
+        app.session_state["최종저장실패"] = False
+        next(버튼 for 버튼 in app.button if 버튼.label == "작성한 내용 최종 저장하기").click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["main_tabs"], "저장 자소서")
+        self.assertEqual([알림.value for 알림 in app.get("toast")], ["최종 자기소개서를 저장했습니다."])
+        self.assertEqual(len(app.session_state["최종자소서들"]), 1)
+
     def test_recommendation_checkbox_omits_confirmation_and_empty_separator(self):
         app = AppTest.from_string(dedent("""
             import main as ui

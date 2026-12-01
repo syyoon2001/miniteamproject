@@ -746,7 +746,7 @@ def _최종자소서_저장() -> None:
         st.session_state.최종자소서들.pop(0)
         st.error(str(오류))
         return
-    st.success("최종 자기소개서를 저장했습니다.")
+    _저장_후_이동("저장 자소서", "최종 자기소개서를 저장했습니다.")
 
 
 def _상태_초기화() -> None:
