@@ -128,6 +128,13 @@ class JobKoreaImageCollection(unittest.TestCase):
         self.화면_검증(가져오기실패=True)
 
     def 화면_검증(self, *, 가져오기실패):
+        응답JSON = json.dumps({
+            "회사명": "새 이미지 공고",
+            "주요 업무": "요강 이미지 업무",
+            "직무 개요": "[핵심 역할]\n한마디로, 서비스 운영을 책임지는 역할",
+            "요구 역량": "Technical (도구/기술): 공고 미기재",
+            "인재상": "[한 줄 인재상]\n한마디로, 주도적인 인재",
+        }, ensure_ascii=False)
         화면 = AppTest.from_string(dedent(f"""\
             from types import SimpleNamespace
             from unittest.mock import patch
@@ -153,13 +160,16 @@ class JobKoreaImageCollection(unittest.TestCase):
             def 이미지전송(**옵션):
                 프롬프트, 이미지 = 옵션['contents']
                 상태.모델요청.append((옵션['model'], 프롬프트, 이미지.inline_data.mime_type, 이미지.inline_data.data))
-                return SimpleNamespace(text='{{"회사명":"새 이미지 공고","주요 업무":"요강 이미지 업무"}}', model_version='gemini-test')
+                return SimpleNamespace(text={응답JSON!r}, model_version='gemini-test')
 
             with patch.object(ui, '공고_본문_가져오기', side_effect=공고읽기), patch.object(
                 ui, '_공고_이미지_가져오기', return_value=[(b'photo bytes', 'image/png')],
-            ), patch.object(ui, '환경설정_읽기', return_value={{'GEMINI_API_KEY': 'mock'}}), patch('google.genai.Client') as gemini:
+            ), patch.object(ui, '환경설정_읽기', return_value={{'GEMINI_API_KEY': 'mock'}}), patch(
+                'google.genai.Client'
+            ) as gemini, patch.object(ui.st, 'text_area', wraps=ui.st.text_area) as 편집창:
                 gemini.return_value.models.generate_content.side_effect = 이미지전송
                 ui._공고_화면()
+                상태.편집창높이 = {{호출.kwargs['key']: 호출.kwargs['height'] for 호출 in 편집창.call_args_list}}
         """)).run()
         self.assertFalse(화면.exception)
         self.assertEqual(화면.text_area(key="공고편집_회사명").value, "이전 임시 회사")
@@ -178,5 +188,68 @@ class JobKoreaImageCollection(unittest.TestCase):
             self.assertEqual(모델, "gemini-3.5-flash-lite")
             self.assertIn("웹 서비스 운영", 프롬프트)
             self.assertIn("이미지 내 텍스트", 프롬프트)
+            for 항목 in (*main.공고분석_필드, "공고 미기재", "[해결 과제 및 어필 포인트]", "[행동 특성]"):
+                self.assertIn(항목, 프롬프트)
             self.assertEqual((마임, 이미지), ("image/png", b"photo bytes"))
             self.assertEqual(화면.text_area(key="공고편집_주요 업무").value, "요강 이미지 업무")
+            self.assertIn("한마디로, 서비스 운영을 책임지는 역할", 화면.text_area(key="공고편집_직무 개요").value)
+            self.assertIn("#### 1) 채용 공고", [항목.value for 항목 in 화면.markdown])
+            self.assertIn("#### 2) 인사이트", [항목.value for 항목 in 화면.markdown])
+            self.assertEqual(화면.session_state["편집창높이"], {
+                f"공고편집_{키}": 높이 for 필드들, 높이 in ((main.채용공고_필드, 90), (main.인사이트_필드, 180))
+                for 키 in 필드들
+            })
+            self.assertEqual(tuple(화면.session_state["임시공고"]["결과"]), main.공고분석_필드)
+
+    def test_legacy_five_field_posting_summary_loads_insight_fields_safely(self):
+        화면 = AppTest.from_string(dedent(f"""\
+            import main as ui
+
+            상태 = ui.st.session_state
+            if '초기화' not in 상태:
+                상태.초기화 = True
+                상태.공고URL = {공고주소!r}
+                상태.지원직무 = '웹 서비스 운영'
+                상태.공고요약 = {{
+                    '회사명': '기존 회사', '지원 직무': '웹 서비스 운영',
+                    '주요 업무': '서비스 운영', '자격 요건': '경력 무관', '우대 조건': '',
+                }}
+            ui._공고_화면()
+        """)).run()
+        self.assertFalse(화면.exception)
+        self.assertEqual(화면.text_area(key="공고편집_회사명").value, "기존 회사")
+        for 키 in ("직무 개요", "요구 역량", "인재상"):
+            self.assertEqual(화면.text_area(key=f"공고편집_{키}").value, "")
+        self.assertTrue(화면.button(key="단계저장_공고").disabled)
+
+        화면.text_area(key="공고편집_직무 개요").set_value("직접 추가한 직무 개요").run()
+        self.assertFalse(화면.button(key="단계저장_공고").disabled)
+        화면.button(key="단계다음_공고").click().run()
+        self.assertEqual(len(화면.get("dialog")), 1)
+        화면.button(key="계속편집_공고").click().run()
+        화면.button(key="단계저장_공고").click().run()
+        self.assertFalse(화면.exception)
+        self.assertEqual(tuple(화면.session_state["공고요약"]), main.공고분석_필드)
+        self.assertEqual(화면.session_state["공고요약"]["직무 개요"], "직접 추가한 직무 개요")
+        self.assertEqual(화면.session_state["공고요약"]["요구 역량"], "")
+        self.assertEqual(화면.session_state["공고요약"]["인재상"], "")
+
+    def test_recommendation_uses_saved_insights_for_embeddings_and_word_matching(self):
+        질문 = "관련 경험을 알려 주세요."
+        카드들 = [{"제목": "장애 대응", "행동": "원인 분석"}, {"제목": "행사 진행"}]
+        요약 = {"직무 개요": "장애 대응", "요구 역량": "원인 분석", "인재상": "협업"}
+        with patch.object(main, "_모델_기록"), patch.object(main, "환경설정_읽기", return_value={
+            "OPENAI_API_KEY": "mock", "EMBEDDING_MODEL": "mock-embedding",
+        }), patch("openai.OpenAI") as api:
+            요청 = api.return_value.embeddings.create
+            요청.return_value.data = [SimpleNamespace(embedding=벡터) for 벡터 in ([1, 0], [1, 0], [0, 1])]
+            추천 = main.경험_추천(질문, 카드들, 공고요약=요약)
+            self.assertEqual(요청.call_args.kwargs["input"][0], "\n\n".join([질문, *요약.values()]))
+            self.assertEqual(추천[0]["제목"], "장애 대응")
+
+            요청.side_effect = RuntimeError("모의 임베딩 실패")
+            추천 = main.경험_추천(질문, 카드들, 공고요약=요약)
+            self.assertEqual(추천[0]["제목"], "장애 대응")
+            self.assertEqual(추천[0]["추천점수"], 4)
+            main.경험_추천(질문, 카드들, 공고요약={"주요 업무": "기존 필드"})
+            self.assertEqual(요청.call_args.kwargs["input"][0], 질문)

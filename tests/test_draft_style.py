@@ -46,7 +46,11 @@ class DraftStyle(unittest.TestCase):
                 state.문항들 = [{"질문": "경험을 설명하세요.", "제한": len(corrected)}]
                 state.추천 = {0: cards}
                 state.선택 = {0: [0, 2]}
-                state.공고요약 = {"주요 업무": "행사 운영"}
+                state.공고요약 = dict.fromkeys(main.공고분석_필드, "")
+                state.공고요약.update({
+                    "회사명": "테스트 회사", "주요 업무": "행사 운영", "직무 개요": "참가자 안내",
+                    "요구 역량": "운영 일정 조율", "인재상": "문의에 신속히 대응하는 사람",
+                })
                 state.지원직무 = "운영"
                 state.초안 = {}
                 state.초안하이라이트 = {}
@@ -92,3 +96,15 @@ class DraftStyle(unittest.TestCase):
                     else:
                         self.assertNotIn(style_prompt, request["작업"])
                         self.assertNotIn("문체프로필", request["자료"])
+                if profile_state == "valid":
+                    state.공고URL = "https://example.com/posting"
+                    state.최종자소서들 = []
+                    session_values["초안하이라이트"] = state.초안하이라이트
+                    state.get.side_effect = session_values.get
+                    저장경로 = store / "final_applications.json"
+                    with patch.object(main, "st", ui), patch.object(main, "최종자소서_JSON_경로", 저장경로), patch.object(
+                        main, "프로젝트_저장폴더", store
+                    ), patch.object(main, "_사용자_저장폴더_경로", return_value=store):
+                        main._최종자소서_저장()
+                    (저장본,) = json.loads(저장경로.read_text(encoding="utf-8"))["applications"]
+                    self.assertEqual(저장본["posting_analysis"], state.공고요약)

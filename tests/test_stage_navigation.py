@@ -44,7 +44,7 @@ class StageNavigation(unittest.TestCase):
         self.assertEqual(app.session_state["공고URL"], "")
         self.assertEqual(
             [항목.label for 항목 in app.text_area],
-            ["회사명", "지원 직무", "주요 업무", "자격 요건", "우대 조건"],
+            ["회사명", "지원 직무", "주요 업무", "자격 요건", "우대 조건", "직무 개요", "요구 역량", "인재상"],
         )
         self.assertEqual(app.text_area(key="공고편집_우대 조건").value, "")
         app.text_area(key="공고편집_회사명").set_value("편집한 회사")
@@ -70,6 +70,7 @@ class StageNavigation(unittest.TestCase):
         self.assertFalse(app.exception)
         self.assertEqual(app.session_state["공고요약"], {
             "회사명": "편집한 회사", "지원 직무": "", "주요 업무": "", "자격 요건": "", "우대 조건": "",
+            "직무 개요": "", "요구 역량": "", "인재상": "",
         })
         self.assertEqual(app.session_state["공고URL"], "https://example.com/posting")
         self.assertNotIn("임시공고", app.session_state)
