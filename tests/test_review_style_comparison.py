@@ -81,14 +81,21 @@ class ReviewStyleComparison(unittest.TestCase):
         _, 생성, 비교 = app.session_state["호출"]
         self.assertFalse(생성[2])
         self.assertEqual(생성[1]["기존초안"], "직접 수정한 최신 본문입니다.")
+        style_prompt = (main.폴더 / "model_test" / "prompts" / "essay_style_addon.txt").read_text(encoding="utf-8")
+        self.assertIn(style_prompt, 생성[0])
+        self.assertEqual(생성[1]["문체프로필"], self.profile)
         self.assertTrue(비교[2])
         self.assertEqual(비교[3]["단계"], "초안 관점 검토")
         self.assertEqual(비교[1]["문체프로필"], self.profile)
         self.assertIn("최종 생성 본문입니다.", 비교[1]["초안"])
         self.assertNotIn("직접 수정한 최신 본문입니다.", 비교[1]["초안"])
         self.assertEqual(app.session_state["초안"][0], "[수정]\n최종 생성 본문입니다.")
+        self.assertEqual(
+            app.session_state["문체재검토결과"][0]["초안"],
+            "[수정]\n최종 생성 본문입니다.",
+        )
         feedback = [item.value for item in app.markdown]
-        self.assertIn("#### 제안 반영 후 문체 검토", feedback)
+        self.assertIn("#### 수정 후 문체 재검토", feedback)
         self.assertIn("합니다체로 통일하세요.", feedback)
 
     def test_missing_profile_keeps_general_review_and_revision(self):
@@ -103,4 +110,63 @@ class ReviewStyleComparison(unittest.TestCase):
         self.assertTrue(검토[2])
         self.assertFalse(생성[2])
         self.assertNotIn("문체프로필", 검토[1])
-        self.assertNotIn("#### 제안 반영 후 문체 검토", [item.value for item in app.markdown])
+        self.assertNotIn("문체프로필", 생성[1])
+        self.assertNotIn("#### 수정 후 문체 재검토", [item.value for item in app.markdown])
+
+    def test_direct_edit_save_runs_style_rereview_and_hides_when_text_changes(self):
+        app = self.open_panel(has_profile=True)
+        app.text_area(key="초안입력_0").set_value("직접 수정해 저장할 본문입니다.").run()
+        app.button(key="초안편집저장_0").click().run()
+        self.assertFalse(app.exception)
+        ((task, 자료, json_output, options),) = app.session_state["호출"]
+        self.assertTrue(json_output)
+        self.assertEqual(options["단계"], "초안 관점 검토")
+        self.assertEqual(자료["초안"], "직접 수정해 저장할 본문입니다.")
+        self.assertEqual(자료["문체프로필"], self.profile)
+        self.assertIn("문체 비교", task)
+        self.assertIn("#### 수정 후 문체 재검토", [item.value for item in app.markdown])
+        self.assertIn("합니다체로 통일하세요.", [item.value for item in app.markdown])
+
+        app.text_area(key="초안입력_0").set_value("다시 바꾼 미저장 본문입니다.").run()
+        self.assertNotIn("#### 수정 후 문체 재검토", [item.value for item in app.markdown])
+
+    def test_consistent_style_rereview_shows_consistency_message_and_passes_profile_to_shorten(self):
+        (self.store / "style_profile.json").write_text(json.dumps({
+            "profile": self.profile, "sample_hash": "test", "model": "mock", "updated_at": "2026-11-30",
+        }, ensure_ascii=False), encoding="utf-8")
+        app = AppTest.from_string(
+            "from pathlib import Path\n"
+            "from unittest.mock import patch\n"
+            "import main as ui\n"
+            "state = ui.st.session_state\n"
+            "state.setdefault('문항들', [{'질문': '경험을 설명하세요.', '제한': 0}])\n"
+            "state.setdefault('초안', {0: '[제목]\\n이전 저장 본문입니다.'})\n"
+            "state.setdefault('추천', {0: [{'제목': '행사 운영'}]})\n"
+            "state.setdefault('선택', {0: [0]})\n"
+            "state.setdefault('제안', {})\n"
+            "state.setdefault('초안하이라이트', {})\n"
+            "state.setdefault('공고요약', {})\n"
+            "state.setdefault('지원직무', '운영')\n"
+            "state.setdefault('호출', [])\n"
+            "def mock_call(task, 자료, JSON출력=True, **kwargs):\n"
+            "    state.호출.append((task, 자료, JSON출력, kwargs))\n"
+            "    if '작업' in 자료:\n"
+            "        return {'분석 주제': '줄이기', '기존 초안에서 확인한 점': '확인', '수정 제안 내용': '줄여 보세요.'}\n"
+            "    return {'문체 비교': {}}\n"
+            f"with patch.object(ui, '프로젝트_저장폴더', Path({str(self.store)!r})), "
+            "patch.object(ui, '_AI_호출', side_effect=mock_call):\n"
+            "    ui._작성_화면()\n"
+        ).run()
+        app.button(key="초안작업_0_줄이기 / 강조").click().run()
+        app.radio[0].set_value("줄이기").run()
+        app.button(key="수정실행_0").click().run()
+        self.assertFalse(app.exception)
+        (_, 수정자료, _, 수정옵션), = app.session_state["호출"]
+        self.assertEqual(수정옵션["단계"], "초안 수정·첨삭")
+        self.assertEqual(수정자료["문체프로필"], self.profile)
+
+        app.text_area(key="초안입력_0").set_value("일관된 문체로 저장할 본문입니다.").run()
+        app.button(key="초안편집저장_0").click().run()
+        self.assertFalse(app.exception)
+        self.assertIn("#### 수정 후 문체 재검토", [item.value for item in app.markdown])
+        self.assertIn("저장된 문체 프로필과 일관된 문체를 유지하고 있습니다.", [item.value for item in app.markdown])

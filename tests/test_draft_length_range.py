@@ -67,13 +67,45 @@ class DraftLengthRange(unittest.TestCase):
         self.assertEqual(len(app.session_state["초안"][0]), 494)
 
     def test_under_length_after_corrections_is_reported(self):
-        app = self.run_draft(500, [self.draft(470), self.draft(479), self.draft(483)])
+        app = self.run_draft(500, [self.draft(470), self.draft(479), self.draft(483), self.draft(487)])
         self.assertFalse(app.exception)
-        self.assertEqual([call[2] for call in app.session_state["테스트호출"]],
-                         ["자소서 초안 작성", "글자 수 보정", "글자 수 보정"])
-        self.assertEqual(len(app.session_state["초안"][0]), 483)
-        self.assertTrue(any("483자" in message.value and "490" in message.value and "500" in message.value
+        calls = app.session_state["테스트호출"]
+        self.assertEqual([call[2] for call in calls],
+                         ["자소서 초안 작성", "글자 수 보정", "글자 수 보정", "글자 수 보정"])
+        self.assertIn("`<추론>`과 `</추론>` 태그 문자열은 글자 수에서 완전히 제외한", calls[0][0])
+        self.assertIn("20자 부족", calls[1][0])
+        self.assertIn("11자 부족", calls[2][0])
+        self.assertIn("7자 부족", calls[3][0])
+        self.assertEqual(len(app.session_state["초안"][0]), 487)
+        self.assertTrue(any("487자" in message.value and "490" in message.value and "500" in message.value
                             for message in [*app.warning, *app.caption]))
+
+    def test_best_draft_preserved_when_later_correction_drifts_further(self):
+        app = self.run_draft(500, [self.draft(470), self.draft(486), self.draft(460), self.draft(515)])
+        self.assertFalse(app.exception)
+        calls = app.session_state["테스트호출"]
+        self.assertEqual([call[2] for call in calls],
+                         ["자소서 초안 작성", "글자 수 보정", "글자 수 보정", "글자 수 보정"])
+        self.assertEqual(calls[2][1]["초안"], self.draft(486))
+        self.assertEqual(calls[3][1]["초안"], self.draft(486))
+        self.assertEqual(len(app.session_state["초안"][0]), 486)
+
+    def test_excess_prompt_reports_exact_overage_and_trim_keeps_lower_bound(self):
+        import main
+
+        prefix = "[경험]\n"
+        early_sentence = "가" * 380 + "다. "
+        trailing = "나" * 105 + " " + "다" * 10
+        over_draft = prefix + early_sentence + trailing
+        app = self.run_draft(500, [over_draft, over_draft, over_draft, over_draft])
+        self.assertFalse(app.exception)
+        calls = app.session_state["테스트호출"]
+        overage = len(over_draft) - 500
+        self.assertIn(f"{overage}자 초과", calls[1][0])
+        final_draft = app.session_state["초안"][0]
+        self.assertLessEqual(len(final_draft), 500)
+        self.assertGreaterEqual(len(final_draft), 490)
+        self.assertTrue(main._최대_글자수_자르기("가" * 20 + "다. " + "나" * 10, 23).endswith("다."))
 
     def test_blank_or_zero_limit_needs_no_length_target(self):
         for limit in (0, ""):
