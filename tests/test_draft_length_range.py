@@ -66,6 +66,13 @@ class DraftLengthRange(unittest.TestCase):
         self.assertNotIn(0, app.session_state["미저장초안편집"])
         self.assertNotIn("초안편집갱신", app.session_state)
 
+    def test_long_draft_with_one_experience_is_rejected_before_model_call(self):
+        app = self.run_draft(501, [])
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["테스트호출"], [])
+        self.assertEqual(app.session_state["초안"], {})
+        self.assertTrue(any("경험을 2개 이상 선택해 주세요." in 오류.value for 오류 in app.error))
+
     def test_length_correction_stops_when_draft_reaches_the_interval(self):
         app = self.run_draft(500, [self.draft(489), self.draft(494)])
         self.assertFalse(app.exception)

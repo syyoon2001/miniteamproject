@@ -1351,11 +1351,24 @@ def _문체_분석_화면() -> None:
             _저장_후_이동(다음탭, "문체 프로필을 저장했습니다.")
 
 
+긴문항_경험_안내 = "글자 수 제한이 500자를 초과하는 문항은 경험을 2개 이상 선택해 주세요."
+
+
+def _문항_선택_경험(문항번호: int) -> list[dict]:
+    추천목록 = st.session_state.추천.get(문항번호, [])
+    선택번호들 = dict.fromkeys(
+        번호 for 번호 in st.session_state.선택.get(문항번호, [])
+        if type(번호) is int and 0 <= 번호 < len(추천목록)
+    )
+    return [추천목록[번호] for 번호 in 선택번호들]
+
+
 def _문항_화면() -> None:
     st.subheader("문항과 경험 추천")
     if st.button("문항 추가"):
         st.session_state.문항들.append({"질문": "", "제한": ""})
         st.rerun()
+    부족한_최소경험수 = set()
     for i, 문항 in enumerate(st.session_state.문항들):
         with st.container(border=True):
             질문 = st.text_area(f"문항 {i + 1}", 문항.get("질문", ""), key=f"질문_{i}")
@@ -1391,16 +1404,21 @@ def _문항_화면() -> None:
                     선택목록.append(번호)
                 elif not 선택됨 and 번호 in 선택목록:
                     선택목록.remove(번호)
+            선택경험수 = len(_문항_선택_경험(i))
+            if 제한 > 500 and 선택경험수 < 2:
+                st.warning("글자 수 제한이 500자를 초과하는 문항은 경험을 2개 이상 선택해야 초안이 생성됩니다.")
+            최소경험수 = _초안_최소_경험수(_문항_글자수_범위(st.session_state.문항들[i])[1])
+            if 선택경험수 < 최소경험수:
+                부족한_최소경험수.add(최소경험수)
 
     st.divider()
     모두_입력됨 = bool(st.session_state.문항들) and all(문항.get("질문", "").strip() for 문항 in st.session_state.문항들)
     모두_추천됨 = 모두_입력됨 and all(st.session_state.추천.get(i) for i in range(len(st.session_state.문항들)))
-    모두_선택됨 = 모두_추천됨 and all(
-        any(번호 < len(st.session_state.추천.get(i, [])) for 번호 in st.session_state.선택.get(i, []))
-        for i in range(len(st.session_state.문항들))
-    )
+    모두_선택됨 = 모두_추천됨 and not 부족한_최소경험수
     if 모두_선택됨:
         st.button("초안 작성하기", type="primary", on_click=_초안작성_요청, args=(True, None), use_container_width=True)
+    elif 2 in 부족한_최소경험수:
+        st.caption(긴문항_경험_안내)
     elif not 모두_입력됨:
         st.caption("초안을 만들려면 모든 문항을 입력해 주세요.")
     elif not 모두_추천됨:
@@ -1692,6 +1710,10 @@ def _문항_글자수_범위(문항: dict) -> tuple[int, int]:
     return 최소, 최대
 
 
+def _초안_최소_경험수(최대글자수: int) -> int:
+    return 2 if 최대글자수 > 500 else 1
+
+
 def _초안_목표_글자수(문항: dict, 최소: int, 최대: int) -> tuple[int, int] | None:
     if _문항_입력_글자수(문항) == 0:
         return None
@@ -1769,15 +1791,16 @@ def _문항별_초안_생성(문항번호들: list[int]) -> None:
         if 문항번호 >= len(st.session_state.문항들):
             continue
         문항 = st.session_state.문항들[문항번호]
-        추천목록 = st.session_state.추천.get(문항번호, [])
         경험들 = [
-            {키: 값 for 키, 값 in 추천목록[번호].items() if 키 != "_id"}
-            for 번호 in st.session_state.선택.get(문항번호, [])
-            if 0 <= 번호 < len(추천목록)
+            {키: 값 for 키, 값 in 경험.items() if 키 != "_id"}
+            for 경험 in _문항_선택_경험(문항번호)
         ]
-        if not 경험들:
+        최소글자수, 최대글자수 = _문항_글자수_범위(문항)
+        최소경험수 = _초안_최소_경험수(최대글자수)
+        if len(경험들) < 최소경험수:
             _실행_기록("자소서 초안 작성", False, 문항번호, 문체=문체상태 if not 기록 else None)
-            _작업_알림("error", f"문항 {문항번호 + 1}: 사용할 경험이 선택되지 않았습니다.")
+            안내 = 긴문항_경험_안내 if 최소경험수 == 2 else "사용할 경험이 선택되지 않았습니다."
+            _작업_알림("error", f"문항 {문항번호 + 1}: {안내}")
             continue
         자료 = {
             "기업정보": 공고요약,
@@ -1787,7 +1810,6 @@ def _문항별_초안_생성(문항번호들: list[int]) -> None:
             "선택된경험": 경험들,
             **문체자료,
         }
-        최소글자수, 최대글자수 = _문항_글자수_범위(문항)
         글자수기준 = {"공백포함": True, "최소": 최소글자수, "최대": 최대글자수}
         목표 = _초안_목표_글자수(문항, 최소글자수, 최대글자수)
         문항지시문 = 작성지시문
@@ -1958,13 +1980,14 @@ def _초안_검토_패널() -> None:
         문항 = 문항들[인덱스]
         로딩작업 = 로딩["작업"] if 로딩 and 로딩["문항번호"] == 인덱스 else ""
 
-        추천목록 = st.session_state.추천.get(인덱스, [])
-        경험들 = [추천목록[i] for i in st.session_state.선택.get(인덱스, []) if 0 <= i < len(추천목록)]
+        경험들 = _문항_선택_경험(인덱스)
+        최소경험수 = _초안_최소_경험수(_문항_글자수_범위(문항)[1])
+        경험부족 = len(경험들) < 최소경험수
         재생성열, 관점열, 수정열 = st.columns(3, gap="small")
         if _로딩_버튼(
-            "초안 재생성", "수정 중...", 키=f"다시작성_{인덱스}", 비활성=not 경험들,
+            "초안 재생성", "수정 중...", 키=f"다시작성_{인덱스}", 비활성=경험부족,
             진행중=로딩작업 in ("초안 재생성", "수정 제안", "제안 반영"), 위치=재생성열, width="stretch",
-        ):
+        ) and not 경험부족:
             if 문항.get("질문", "").strip():
                 _로딩_요청("초안", "초안 재생성", 인덱스)
             else:
@@ -1978,6 +2001,8 @@ def _초안_검토_패널() -> None:
             if 열.button(작업, key=f"초안작업_{인덱스}_{작업}", disabled=bool(로딩), width="stretch"):
                 열린작업 = None if 열린작업 == (인덱스, 작업) else (인덱스, 작업)
                 st.session_state["초안검토작업"] = 열린작업
+        if 최소경험수 == 2 and 경험부족:
+            st.caption(긴문항_경험_안내)
 
         관점 = 수정작업 = None
         실행 = False

@@ -82,6 +82,44 @@ class StageNavigation(unittest.TestCase):
             "경험 A · 문항과 경험의 표현·주제가 비슷합니다.", "경험 B", "경험 C",
         ])
 
+    def test_long_question_requires_two_distinct_valid_experience_selections(self):
+        app = AppTest.from_string(dedent("""
+            import main as ui
+
+            state = ui.st.session_state
+            state.setdefault('문항들', [
+                {'질문': '첫 번째 문항입니다.', '제한': 500},
+                {'질문': '두 번째 문항입니다.', '제한': 501},
+            ])
+            state.setdefault('추천', {0: [{'제목': '선택한 경험'}]})
+            state.setdefault('선택', {0: [0]})
+            ui._문항_화면()
+        """)).run()
+        카드안내 = "글자 수 제한이 500자를 초과하는 문항은 경험을 2개 이상 선택해야 초안이 생성됩니다."
+        하단안내 = "글자 수 제한이 500자를 초과하는 문항은 경험을 2개 이상 선택해 주세요."
+
+        def 버튼_표시됨():
+            return any(버튼.label == "초안 작성하기" for 버튼 in app.button)
+
+        self.assertEqual([경고.value for 경고 in app.warning], [카드안내])
+        self.assertIn(하단안내, [안내.value for 안내 in app.caption])
+        self.assertFalse(버튼_표시됨())
+
+        app.session_state["추천"][1] = [{"제목": "첫 경험"}, {"제목": "두 번째 경험"}]
+        app.session_state["선택"][1] = [0, 0, -1, 2]
+        app.run()
+        self.assertFalse(app.exception)
+        self.assertEqual([경고.value for 경고 in app.warning], [카드안내])
+        self.assertFalse(버튼_표시됨())
+
+        app.checkbox(key="소재선택_1_1").check().run()
+        self.assertFalse(app.warning)
+        self.assertTrue(버튼_표시됨())
+        app.checkbox(key="소재선택_1_1").uncheck().run()
+        app.number_input(key="제한_1").set_value(500).run()
+        self.assertFalse(app.warning)
+        self.assertTrue(버튼_표시됨())
+
     def test_posting_analysis_and_navigation_keep_saved_context_separate(self):
         app = AppTest.from_string(
             "from unittest.mock import patch\n"

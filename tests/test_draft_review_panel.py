@@ -48,6 +48,21 @@ class DraftReviewPanel(unittest.TestCase):
         self.assertFalse(self.app.exception)
         self.assertEqual(self.app.session_state["재생성대상"], [0])
 
+    def test_regeneration_requires_two_selected_experiences_over_500_characters(self):
+        self.app.session_state["문항들"][0]["질문"] += " (최대 501자)"
+        self.app.session_state["추천"][0].append({"제목": "두 번째 경험"})
+        self.app.run()
+        self.assertFalse(self.app.exception)
+        self.assertTrue(self.app.button(key="다시작성_0").disabled)
+        self.assertTrue(any("경험을 2개 이상 선택해 주세요." in 안내.value for 안내 in self.app.caption))
+        self.assertNotIn("재생성대상", self.app.session_state)
+
+        self.app.session_state["선택"][0].append(1)
+        self.app.run()
+        self.assertFalse(self.app.button(key="다시작성_0").disabled)
+        self.app.button(key="다시작성_0").click().run()
+        self.assertEqual(self.app.session_state["재생성대상"], [0])
+
     def test_review_and_apply_use_current_edit_and_show_one_suggestion(self):
         self.app.button(key="초안작업_0_관점별 검토").click().run()
         self.assertEqual(list(self.app.radio[0].options), ["HR 관점", "실무자 관점", "문항 충족과 근거 확인"])
