@@ -1,3 +1,4 @@
+from textwrap import dedent
 import unittest
 
 from streamlit.testing.v1 import AppTest
@@ -18,6 +19,68 @@ class StageNavigation(unittest.TestCase):
             self.assertFalse(app.exception)
             self.assertFalse(app.get("dialog"))
             self.assertEqual(app.session_state["main_tabs"], target)
+
+    def test_successful_saves_advance_and_show_their_toast(self):
+        app = AppTest.from_string(dedent("""
+            from unittest.mock import patch
+            import main as ui
+
+            state = ui.st.session_state
+            if '준비완료' not in state:
+                state.준비완료 = True
+                state.공고URL = 'https://example.com/posting'
+                state.지원직무 = '운영'
+                state.임시공고 = {
+                    '주소': state.공고URL, '직무': state.지원직무, '본문': '공고 본문',
+                    '결과': {'회사명': '테스트 회사'},
+                }
+                state.임시경험들 = [{'_id': 'card', '제목': '경험 카드'}]
+                state.임시문체프로필 = {'profile': dict.fromkeys(ui.문체_분석_항목, '문체 분석 결과')}
+                state.저장내역 = []
+
+            with patch.object(ui, '_경험_CSV_불러오기', return_value=[]), patch.object(
+                ui, '_최종자소서_JSON_불러오기', return_value=[]
+            ), patch.object(ui, '_문체_프로필_불러오기', return_value=None), patch.object(
+                ui, '_경험_CSV_저장', side_effect=lambda: state.저장내역.append('경험')
+            ), patch.object(
+                ui, '_문체_프로필_저장', side_effect=lambda *_: state.저장내역.append('문체')
+            ), patch.object(ui, '_작성_화면'):
+                ui.main()
+        """)).run()
+        for current, target, notice in (
+            ("공고", "경험 관리", "공고 분석 결과를 저장했습니다."),
+            ("경험", "문체 분석", "경험을 로컬 CSV 파일에 저장했습니다."),
+            ("문체분석", "문항·추천", "문체 프로필을 저장했습니다."),
+        ):
+            with self.subTest(current=current):
+                app.session_state["다음이동확인"] = current
+                app.button(key=f"단계저장_{current}").click().run()
+                self.assertFalse(app.exception)
+                self.assertFalse(app.get("dialog"))
+                self.assertNotIn("다음이동확인", app.session_state)
+                self.assertEqual(app.session_state["main_tabs"], target)
+                self.assertEqual([toast.value for toast in app.get("toast")], [notice])
+        self.assertEqual(app.session_state["공고요약"]["회사명"], "테스트 회사")
+        self.assertEqual(app.session_state["저장내역"], ["경험", "문체"])
+
+    def test_recommendation_checkbox_omits_confirmation_and_empty_separator(self):
+        app = AppTest.from_string(dedent("""
+            import main as ui
+
+            state = ui.st.session_state
+            state.setdefault('문항들', [{'질문': '경험을 설명하세요.'}])
+            state.setdefault('추천', {0: [
+                {'제목': '경험 A', '추천이유': '문항과 경험의 표현·주제가 비슷합니다.', '확인됨': False},
+                {'제목': '경험 B', '추천이유': '', '확인됨': True},
+                {'제목': '경험 C'},
+            ]})
+            state.setdefault('선택', {})
+            ui._문항_화면()
+        """)).run()
+        self.assertFalse(app.exception)
+        self.assertEqual([checkbox.label for checkbox in app.checkbox], [
+            "경험 A · 문항과 경험의 표현·주제가 비슷합니다.", "경험 B", "경험 C",
+        ])
 
     def test_posting_analysis_and_navigation_keep_saved_context_separate(self):
         app = AppTest.from_string(
@@ -97,11 +160,14 @@ class StageNavigation(unittest.TestCase):
         app.button(key="저장없이이동_경험").click().run()
         self.assertFalse(app.get("dialog"))
         self.assertEqual(app.session_state["다음탭예약"], "문체 분석")
+        del app.session_state["다음탭예약"]
         self.assertEqual(app.session_state["경험들"], [])
         self.assertEqual(next(입력 for 입력 in app.text_input if 입력.label == "제목").value, "편집한 경험")
 
         app.button(key="단계저장_경험").click().run()
         self.assertTrue(app.error)
+        self.assertNotIn("다음탭예약", app.session_state)
+        self.assertNotIn("화면알림", app.session_state)
         self.assertEqual(app.session_state["경험들"], [])
         self.assertEqual(next(입력 for 입력 in app.text_input if 입력.label == "제목").value, "편집한 경험")
         app.session_state["실패"] = False

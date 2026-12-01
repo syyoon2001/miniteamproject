@@ -246,8 +246,10 @@ class JobKoreaImageCollection(unittest.TestCase):
             추천 = main.경험_추천(질문, 카드들)
             self.assertEqual(요청.call_args.kwargs["input"][0], 질문)
             self.assertEqual(추천[0]["제목"], "장애 대응")
+            self.assertEqual(추천[0]["추천이유"], "문항과 경험의 표현·주제가 비슷합니다.")
 
             요청.side_effect = RuntimeError("모의 임베딩 실패")
             추천 = main.경험_추천(질문, 카드들)
             self.assertEqual(추천[0]["제목"], "장애 대응")
             self.assertEqual(추천[0]["추천점수"], 2)
+            self.assertEqual(추천[0]["추천이유"], "문항과 겹치는 단어를 기준으로 정렬했습니다.")

@@ -104,6 +104,8 @@ class StyleAnalysis(unittest.TestCase):
                     self.assertEqual(self.profile.read_bytes(), saved)
                     app.button(key="단계저장_문체분석").click().run()
                     self.assertIn("임시문체프로필", app.session_state)
+                    self.assertNotIn("다음탭예약", app.session_state)
+                    self.assertNotIn("화면알림", app.session_state)
                 self.assertFalse(app.exception)
                 self.assertTrue(app.error)
                 self.assertEqual(len(app.text), 12)

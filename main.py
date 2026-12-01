@@ -487,7 +487,7 @@ def 경험_추천(문항: str, 경험들: list[dict]) -> list[dict]:
                 분자 = sum(a * b for a, b in zip(질문벡터, 벡터))
                 크기 = (sum(a * a for a in 질문벡터) ** 0.5) * (sum(b * b for b in 벡터) ** 0.5)
                 점수.append((분자 / 크기 if 크기 else 0, 순번))
-            return [{**경험들[i], "추천점수": round(값, 3), "추천이유": "문항과 경험의 표현·주제가 비슷합니다. 실제 적합성은 내용을 확인해 주세요."} for 값, i in sorted(점수, reverse=True)[:3]]
+            return [{**경험들[i], "추천점수": round(값, 3), "추천이유": "문항과 경험의 표현·주제가 비슷합니다."} for 값, i in sorted(점수, reverse=True)[:3]]
         except Exception:
             pass
     _모델_기록("문항별 경험 추천", "단어 비교", "임베딩 모델 미사용")
@@ -496,7 +496,7 @@ def 경험_추천(문항: str, 경험들: list[dict]) -> list[dict]:
     for 순번, 경험 in enumerate(경험들):
         단어 = {단어.strip(".,?!()") for 단어 in " ".join(str(v) for v in 경험.values()).split()}
         점수목록.append((len(질문단어 & 단어), 순번))
-    return [{**경험들[i], "추천점수": 값, "추천이유": "문항과 겹치는 단어를 기준으로 정렬했습니다. 의미상 적합한지는 직접 확인해 주세요."} for 값, i in sorted(점수목록, reverse=True)[:3]]
+    return [{**경험들[i], "추천점수": 값, "추천이유": "문항과 겹치는 단어를 기준으로 정렬했습니다."} for 값, i in sorted(점수목록, reverse=True)[:3]]
 
 
 def _파일_텍스트_추출(파일, *, 파일명_포함: bool = True) -> str:
@@ -906,6 +906,13 @@ def _단계_하단(탭: str, 다음탭: str, 미저장: bool, 저장가능: bool
     return 저장
 
 
+def _저장_후_이동(다음탭: str, 알림: str) -> None:
+    st.session_state.pop("다음이동확인", None)
+    st.session_state.다음탭예약 = 다음탭
+    st.session_state.화면알림 = 알림
+    st.rerun()
+
+
 def _자료_파일_목록(파일들) -> tuple:
     return tuple(getattr(파일, "file_id", 파일.name) for 파일 in (파일들 or []))
 
@@ -1001,14 +1008,15 @@ def _공고_화면() -> None:
         else not 입력변경 and 결과변경
     )
     미저장 = bool(임시 or 결과변경 or ((주소 or 직무) and 입력변경))
-    if _단계_하단("공고", "경험 관리", 미저장, 저장가능):
+    다음탭 = "경험 관리"
+    if _단계_하단("공고", 다음탭, 미저장, 저장가능):
         st.session_state.공고URL = 주소
         st.session_state.지원직무 = 직무
         st.session_state.공고요약 = 수정값
         if 임시:
             st.session_state.공고본문 = 임시["본문"]
             del st.session_state.임시공고
-        st.success("공고 분석 결과를 저장했습니다.")
+        _저장_후_이동(다음탭, "공고 분석 결과를 저장했습니다.")
 
 
 def _경험_화면() -> None:
@@ -1125,11 +1133,12 @@ def _경험_화면() -> None:
     변경카드 = [수정카드[카드["_id"]] for 카드 in 기존카드 if 카드["_id"] not in 삭제목록]
     저장가능 = bool(추가카드) or 변경카드 != 기존카드
     입력변경 = 입력 != ("", ()) and 입력 != st.session_state.get("저장경험입력")
-    if _단계_하단("경험", "문체 분석", 저장가능 or 입력변경, 저장가능):
+    다음탭 = "문체 분석"
+    if _단계_하단("경험", 다음탭, 저장가능 or 입력변경, 저장가능):
         st.session_state.경험들 = 변경카드 + 추가카드
         try:
             _경험_CSV_저장()
-        except OSError as 오류:
+        except (OSError, csv.Error, UnicodeError) as 오류:
             st.session_state.경험들 = 기존카드
             st.error(str(오류))
         else:
@@ -1138,8 +1147,7 @@ def _경험_화면() -> None:
                 del st.session_state.임시경험들
             삭제목록.clear()
             확인목록.clear()
-            st.session_state.화면알림 = "경험을 로컬 CSV 파일에 저장했습니다."
-            st.rerun()
+            _저장_후_이동(다음탭, "경험을 로컬 CSV 파일에 저장했습니다.")
 
 
 def _경험_편집(경험, 접두어):
@@ -1314,15 +1322,16 @@ def _문체_분석_화면() -> None:
             st.text(표시["profile"][항목])
 
     입력변경 = bool(입력 and 입력 != st.session_state.get("저장문체입력"))
-    if _단계_하단("문체분석", "문항·추천", bool(임시) or 입력변경, bool(임시)):
+    다음탭 = "문항·추천"
+    if _단계_하단("문체분석", 다음탭, bool(임시) or 입력변경, bool(임시)):
         try:
             _문체_프로필_저장(경로, 임시)
-        except OSError:
+        except (OSError, TypeError, ValueError):
             st.error("문체 프로필을 저장하지 못했습니다. 저장 폴더의 쓰기 권한을 확인해 주세요.")
         else:
             st.session_state.저장문체입력 = st.session_state.pop("임시문체입력", 입력)
             del st.session_state.임시문체프로필
-            st.success("문체 프로필을 저장했습니다.")
+            _저장_후_이동(다음탭, "문체 프로필을 저장했습니다.")
 
 
 def _문항_화면() -> None:
@@ -1354,8 +1363,10 @@ def _문항_화면() -> None:
                 st.session_state.문항들.pop(i)
                 st.rerun()
             for 번호, 경험 in enumerate(st.session_state.추천.get(i, [])):
+                제목 = 경험.get("제목", "제목 미정")
+                추천이유 = (경험.get("추천이유") or "").strip()
                 선택됨 = st.checkbox(
-                    f"{경험.get('제목', '제목 미정')} · {경험.get('추천이유', '')} · {'확인됨' if 경험.get('확인됨') else '확인 필요'}",
+                    f"{제목} · {추천이유}" if 추천이유 else 제목,
                     value=번호 in st.session_state.선택.get(i, []), key=f"소재선택_{i}_{번호}",
                 )
                 선택목록 = st.session_state.선택.setdefault(i, [])
