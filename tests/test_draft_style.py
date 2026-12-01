@@ -112,12 +112,71 @@ class DraftStyle(unittest.TestCase):
                     (저장본,) = json.loads(저장경로.read_text(encoding="utf-8"))["applications"]
                     self.assertEqual(저장본["posting_analysis"], 공고)
 
+    def test_final_save_uses_temporary_posting_and_latest_nonempty_editor_values(self):
+        with TemporaryDirectory() as folder:
+            저장경로 = Path(folder) / "final_applications.json"
+            state = MagicMock(
+                문항들=[{"질문": "경험을 설명하세요."}], 초안={0: "[제목]\n최종 답변입니다."},
+                추천={}, 선택={}, 공고요약={}, 공고URL="", 지원직무="", 최종자소서들=[],
+            )
+            위젯값 = {
+                "임시공고": {
+                    "결과": {"회사명": "분석 회사", "주요 업무": "행사 운영", "자격 요건": "문서 작성"},
+                    "주소": "https://example.com/analysis", "직무": "행사 운영",
+                },
+                "공고편집_회사명": "편집 회사", "공고편집_주요 업무": "  ",
+                "공고편집_우대 조건": "운영 경험", "공고입력주소": "https://example.com/input", "공고입력직무": "입력 직무",
+            }
+            state.get.side_effect = 위젯값.get
+            with patch.object(main, "st", Mock(session_state=state)), patch.object(
+                main, "최종자소서_JSON_경로", 저장경로
+            ), patch.object(main, "프로젝트_저장폴더", 저장경로.parent), patch.object(
+                main, "_사용자_저장폴더_경로", return_value=저장경로.parent
+            ):
+                main._최종자소서_저장()
+                임시저장본 = json.loads(저장경로.read_text(encoding="utf-8"))["applications"][0]
+                self.assertEqual(임시저장본["posting_analysis"], {
+                    "회사명": "편집 회사", "지원 직무": "", "주요 업무": "행사 운영",
+                    "자격 요건": "문서 작성", "우대 조건": "운영 경험",
+                })
+                self.assertEqual(임시저장본["posting_url"], "https://example.com/analysis")
+                self.assertEqual(임시저장본["job_title"], "행사 운영")
+                self.assertEqual(임시저장본["title"], "편집 회사 · 행사 운영")
+
+                state.공고요약 = {"회사명": "확정 회사", "지원 직무": "분석 직무", "주요 업무": "확정 업무"}
+                state.공고URL = "https://example.com/confirmed"
+                state.지원직무 = "확정 입력 직무"
+                main._최종자소서_저장()
+                확정저장본 = json.loads(저장경로.read_text(encoding="utf-8"))["applications"][0]
+                self.assertEqual(확정저장본["posting_analysis"]["주요 업무"], "확정 업무")
+                self.assertEqual(확정저장본["posting_url"], "https://example.com/confirmed")
+                self.assertEqual(확정저장본["job_title"], "분석 직무")
+
+                state.공고요약 = {}
+                state.공고URL = ""
+                del 위젯값["임시공고"]
+                main._최종자소서_저장()
+                수동저장본 = json.loads(저장경로.read_text(encoding="utf-8"))["applications"][0]
+                self.assertEqual(수동저장본["job_title"], "확정 입력 직무")
+                state.지원직무 = ""
+                main._최종자소서_저장()
+                수동저장본 = json.loads(저장경로.read_text(encoding="utf-8"))["applications"][0]
+                self.assertEqual(수동저장본["posting_url"], "https://example.com/input")
+                self.assertEqual(수동저장본["job_title"], "입력 직무")
+                self.assertEqual(수동저장본["company"], "편집 회사")
+                self.assertEqual(tuple(수동저장본["posting_analysis"]), main.채용공고_필드)
+
     def test_saved_application_displays_only_posting_fields_and_keeps_file_until_save(self):
         with TemporaryDirectory() as folder:
             경로 = Path(folder) / "final_applications.json"
             원본 = json.dumps({"applications": [{
-                "id": "legacy", "title": "이전 지원서", "questions": [],
+                "id": "legacy", "title": "이전 지원서", "company": "보조 회사명", "job_title": "기존 직무",
+                "posting_url": "https://example.com/legacy",
                 "posting_analysis": {"회사명": "기존 회사", "인재상": "이전 인재상", "주요 업무": "운영"},
+                "questions": [{
+                    "question": "경험을 설명하세요.", "answer": "추론을 포함한 최종 답변입니다.",
+                    "inferred_sentences": ["추론을 포함한"],
+                }],
             }]}, ensure_ascii=False)
             경로.write_text(원본, encoding="utf-8")
             화면 = AppTest.from_string(
@@ -133,14 +192,28 @@ class DraftStyle(unittest.TestCase):
                 "    ui._저장된_자소서_화면()\n"
             ).run()
             self.assertFalse(화면.exception)
+            self.assertEqual([입력.label for 입력 in 화면.text_input], ["회사명", "지원 직무", "링크"])
             self.assertEqual([영역.label for 영역 in 화면.text_area], [
-                f"공고 분석 · {키}" for 키 in main.채용공고_필드
+                "주요 업무", "자격 요건", "우대 조건", "문항 내용 1", "최종 답변 1",
             ])
-            self.assertEqual(화면.text_area(key="저장공고분석_legacy_회사명").value, "기존 회사")
+            self.assertEqual(화면.text_input(key="저장공고분석_legacy_회사명").value, "기존 회사")
+            self.assertEqual(화면.text_input(key="저장공고분석_legacy_지원 직무").value, "기존 직무")
+            self.assertEqual(화면.text_input(key="저장공고URL_legacy").value, "https://example.com/legacy")
+            self.assertTrue(any("<mark" in 표시.value for 표시 in 화면.markdown))
             self.assertEqual(경로.read_text(encoding="utf-8"), 원본)
+            화면.text_input(key="저장공고분석_legacy_회사명").set_value("편집 회사")
+            화면.text_input(key="저장공고분석_legacy_지원 직무").set_value("서비스 운영 직무")
+            화면.text_input(key="저장공고URL_legacy").set_value("https://example.com/edited")
             화면.text_area(key="저장공고분석_legacy_주요 업무").set_value("서비스 운영")
             화면.button[0].click().run()
             self.assertFalse(화면.exception)
-            저장공고 = json.loads(경로.read_text(encoding="utf-8"))["applications"][0]["posting_analysis"]
-            self.assertEqual(tuple(저장공고), main.채용공고_필드)
-            self.assertEqual(저장공고["주요 업무"], "서비스 운영")
+            저장본 = json.loads(경로.read_text(encoding="utf-8"))["applications"][0]
+            self.assertEqual(저장본["posting_analysis"], {
+                "회사명": "편집 회사", "지원 직무": "서비스 운영 직무", "주요 업무": "서비스 운영",
+                "자격 요건": "", "우대 조건": "",
+            })
+            self.assertEqual((저장본["company"], 저장본["job_title"]), ("편집 회사", "서비스 운영 직무"))
+            self.assertEqual(저장본["posting_url"], "https://example.com/edited")
+            self.assertEqual(저장본["title"], "편집 회사 · 서비스 운영 직무")
+            self.assertEqual(화면.expander[0].label, 저장본["title"])
+            self.assertEqual(저장본["questions"], json.loads(원본)["applications"][0]["questions"])

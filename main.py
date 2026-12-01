@@ -708,16 +708,33 @@ def _최종자소서_저장() -> None:
             "selected_experiences": 경험제목들,
             "inferred_sentences": st.session_state.get("초안하이라이트", {}).get(번호, []),
         })
-    회사명 = str(st.session_state.공고요약.get("회사명") or "회사명 미입력")
-    직무 = str(st.session_state.지원직무 or st.session_state.공고요약.get("지원 직무") or "직무 미입력")
+    임시공고 = st.session_state.get("임시공고") or {}
+    공고분석 = _채용공고_저장값(st.session_state.공고요약)
+    if not any(값.strip() for 값 in 공고분석.values()):
+        공고분석 = _채용공고_저장값(임시공고.get("결과"))
+    for 키 in 채용공고_필드:
+        편집값 = st.session_state.get(f"공고편집_{키}") or ""
+        공고분석[키] = 편집값 if 편집값.strip() else 공고분석.get(키, "")
+    공고URL = (
+        (st.session_state.공고URL or "").strip()
+        or (임시공고.get("주소") or "").strip()
+        or (st.session_state.get("공고입력주소") or "").strip()
+    )
+    회사명 = 공고분석["회사명"].strip()
+    직무 = (
+        공고분석["지원 직무"].strip()
+        or (st.session_state.지원직무 or "").strip()
+        or (임시공고.get("직무") or "").strip()
+        or (st.session_state.get("공고입력직무") or "").strip()
+    )
     현재시각 = datetime.now().astimezone().isoformat(timespec="seconds")
     기록 = {
         "id": str(uuid.uuid4()),
-        "title": f"{회사명} · {직무}",
+        "title": f"{회사명 or '회사명 미입력'} · {직무 or '직무 미입력'}",
         "company": 회사명,
         "job_title": 직무,
-        "posting_url": st.session_state.공고URL,
-        "posting_analysis": _채용공고_저장값(st.session_state.공고요약),
+        "posting_url": 공고URL,
+        "posting_analysis": 공고분석,
         "questions": 문항별내용,
         "created_at": 현재시각,
         "updated_at": 현재시각,
@@ -1519,12 +1536,19 @@ def _초안_제안_처리(문항번호: int, 문항: dict, 경험들: list[dict]
     _초안_문체_재검토(문항번호, 새본문)
 
 
+def _저장된_초안_본문(문항번호: int) -> str:
+    결과항목 = st.session_state.get("초안상세", {}).get(문항번호, {})
+    return _초안_본문_정리(st.session_state.초안.get(문항번호, 결과항목.get("초안", "")))
+
+
 def _초안_본문_확정(문항번호: int, 본문: str) -> None:
     st.session_state.초안[문항번호] = 본문
     로딩 = _로딩_상태("초안")
     if 로딩 and 로딩.get("실행중"):
+        # 이미 렌더링한 편집창의 값은 다음 실행에서 위젯을 만들기 전에 갱신합니다.
         st.session_state.setdefault("초안편집갱신", {})[문항번호] = 본문
     else:
+        st.session_state.get("초안편집갱신", {}).pop(문항번호, None)
         st.session_state[f"초안입력_{문항번호}"] = 본문
     st.session_state.setdefault("미저장초안편집", {}).pop(문항번호, None)
 
@@ -1532,7 +1556,7 @@ def _초안_본문_확정(문항번호: int, 본문: str) -> None:
 def _초안_편집값_기록(문항번호: int) -> None:
     편집값 = st.session_state[f"초안입력_{문항번호}"]
     임시편집 = st.session_state.setdefault("미저장초안편집", {})
-    if 편집값 == st.session_state.초안.get(문항번호, ""):
+    if 편집값 in (st.session_state.초안.get(문항번호), _저장된_초안_본문(문항번호)):
         임시편집.pop(문항번호, None)
     else:
         임시편집[문항번호] = 편집값
@@ -1541,7 +1565,7 @@ def _초안_편집값_기록(문항번호: int) -> None:
 def _초안_직접편집_처리(문항번호: int, 저장: bool) -> None:
     본문 = (
         st.session_state[f"초안입력_{문항번호}"]
-        if 저장 else st.session_state.초안.get(문항번호, "")
+        if 저장 else _저장된_초안_본문(문항번호)
     )
     _초안_본문_확정(문항번호, 본문)
     if 저장:
@@ -1872,8 +1896,7 @@ def _작성_화면() -> None:
         st.markdown("### 문항별 초안 결과")
         with st.container(height=700):
             for 번호, 문항항목 in enumerate(st.session_state.문항들):
-                결과항목 = st.session_state.get("초안상세", {}).get(번호, {})
-                본문 = _초안_본문_정리(st.session_state.초안.get(번호, 결과항목.get("초안", "")))
+                본문 = _저장된_초안_본문(번호)
                 with st.container(border=True):
                     st.markdown(f"#### 문항 {번호 + 1}")
                     st.write(문항항목.get("질문", ""))
@@ -1882,6 +1905,7 @@ def _작성_화면() -> None:
                     if 선택경험들:
                         st.caption("선택 경험: " + ", ".join(str(경험.get("제목") or "제목 미정") for 경험 in 선택경험들))
                     if 본문:
+                        결과항목 = st.session_state.get("초안상세", {}).get(번호, {})
                         추론문장들 = st.session_state.get("초안하이라이트", {}).get(번호, 결과항목.get("추론문장들", []))
                         st.markdown(_초안_하이라이트_HTML(본문, 추론문장들), unsafe_allow_html=True)
                         최소, 최대 = _문항_글자수_범위(문항항목)
@@ -1977,16 +2001,19 @@ def _초안_검토_패널() -> None:
 
     with st.container(border=True):
         초안키 = f"초안입력_{인덱스}"
-        저장본문 = st.session_state.초안.get(인덱스, "")
+        저장본문 = _저장된_초안_본문(인덱스)
+        임시편집 = st.session_state.get("미저장초안편집", {})
         if 초안키 not in st.session_state:
-            st.session_state[초안키] = st.session_state.get("미저장초안편집", {}).get(인덱스, 저장본문)
+            st.session_state[초안키] = 임시편집.get(인덱스, 저장본문)
+        elif 저장본문 and 인덱스 not in 임시편집 and not str(st.session_state.get(초안키, "")).strip():
+            st.session_state[초안키] = 저장본문
         초안 = st.text_area(
             "초안 (직접 수정 가능)", height=300, key=초안키,
             on_change=_초안_편집값_기록, args=(인덱스,), disabled=bool(로딩),
         )
         _, 최대 = _문항_글자수_범위(문항)
         st.caption(f"현재 공백 포함 {len(초안)}자" + (f" · 최대 {최대}자" if 최대 else ""))
-        if 초안 != 저장본문:
+        if 초안 not in (저장본문, st.session_state.초안.get(인덱스)):
             저장열, 폐기열 = st.columns(2)
             저장열.button(
                 "저장", key=f"초안편집저장_{인덱스}", type="primary", width="stretch",
@@ -2086,18 +2113,25 @@ def _저장된_자소서_화면() -> None:
         식별자 = str(기록.get("id") or f"기존_{순번}")
         with st.expander(str(기록.get("title") or f"저장된 지원서 {순번 + 1}"), expanded=False):
             with st.form(f"최종자소서_수정_{식별자}"):
-                제목 = st.text_input("저장 제목", value=str(기록.get("title", "")), key=f"저장제목_{식별자}")
-                회사명 = st.text_input("회사명", value=str(기록.get("company", "")), key=f"저장회사_{식별자}")
-                직무 = st.text_input("지원 직무", value=str(기록.get("job_title", "")), key=f"저장직무_{식별자}")
-                공고URL = st.text_input("공고 링크", value=str(기록.get("posting_url", "")), key=f"저장공고URL_{식별자}")
                 st.markdown("**채용공고 분석**")
                 저장공고 = _채용공고_저장값(기록.get("posting_analysis"))
-                공고분석 = {}
-                for 항목명 in 채용공고_필드:
+                회사명 = st.text_input(
+                    "회사명", value=저장공고.get("회사명") or str(기록.get("company") or ""),
+                    key=f"저장공고분석_{식별자}_회사명",
+                ).strip()
+                직무 = st.text_input(
+                    "지원 직무", value=저장공고.get("지원 직무") or str(기록.get("job_title") or ""),
+                    key=f"저장공고분석_{식별자}_지원 직무",
+                ).strip()
+                공고분석 = {"회사명": 회사명, "지원 직무": 직무}
+                for 항목명 in 채용공고_필드[2:]:
                     공고분석[항목명] = st.text_area(
-                        f"공고 분석 · {항목명}", 저장공고.get(항목명, ""), height=75,
+                        항목명, 저장공고.get(항목명, ""), height=85,
                         key=f"저장공고분석_{식별자}_{항목명}",
                     )
+                공고URL = st.text_input(
+                    "링크", value=str(기록.get("posting_url") or ""), key=f"저장공고URL_{식별자}",
+                ).strip()
                 st.markdown("**문항별 최종 자기소개서**")
                 문항들 = []
                 for 문항번호, 문항기록 in enumerate(기록.get("questions", [])):
@@ -2125,7 +2159,7 @@ def _저장된_자소서_화면() -> None:
             if 저장:
                 이전기록 = dict(기록)
                 기록.update({
-                    "title": 제목,
+                    "title": f"{회사명 or '회사명 미입력'} · {직무 or '직무 미입력'}",
                     "company": 회사명,
                     "job_title": 직무,
                     "posting_url": 공고URL,
@@ -2135,11 +2169,13 @@ def _저장된_자소서_화면() -> None:
                 })
                 try:
                     _최종자소서_JSON_저장()
-                    st.success("저장된 지원서 내용을 수정했습니다.")
                 except (OSError, TypeError, ValueError) as 오류:
                     기록.clear()
                     기록.update(이전기록)
                     st.error(f"수정한 내용을 파일에 저장하지 못했습니다. ({오류})")
+                else:
+                    st.session_state.화면알림 = "저장된 지원서 내용을 수정했습니다."
+                    st.rerun()
 
 
 def _컨트롤_패널() -> None:

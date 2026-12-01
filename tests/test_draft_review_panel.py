@@ -107,6 +107,33 @@ class DraftReviewPanel(unittest.TestCase):
         self.assertEqual(self.app.text_area(key="초안입력_0").value, "저장할 편집본입니다.")
         self.assertEqual(edit_actions(), [])
 
+    def test_existing_empty_editor_loads_draft_from_detailed_result(self):
+        self.app.session_state["초안"].pop(0)
+        self.app.session_state["초안입력_0"] = ""
+        self.app.run()
+        self.assertEqual(self.app.text_area(key="초안입력_0").value, "")
+
+        본문 = "[상세 결과]\n상세 결과에 저장된 본문입니다."
+        self.app.session_state["초안상세"] = {0: {"초안": {"본문": 본문}}}
+        self.app.run()
+        self.assertFalse(self.app.exception)
+        self.assertEqual(self.app.text_area(key="초안입력_0").value, 본문)
+        self.assertFalse(any(버튼.key == "초안편집저장_0" for 버튼 in self.app.button))
+
+    def test_deliberately_cleared_detailed_draft_stays_empty_until_discard(self):
+        본문 = self.app.session_state["초안"].pop(0)
+        self.app.session_state["초안상세"] = {0: {"초안": 본문}}
+        self.app.text_area(key="초안입력_0").set_value("").run()
+        self.assertEqual(self.app.session_state["미저장초안편집"][0], "")
+        self.assertEqual(self.app.text_area(key="초안입력_0").value, "")
+
+        self.app.selectbox(key="검토대상문항").select(1).run()
+        self.app.selectbox(key="검토대상문항").select(0).run()
+        self.assertEqual(self.app.text_area(key="초안입력_0").value, "")
+        self.app.button(key="초안편집폐기_0").click().run()
+        self.assertFalse(self.app.exception)
+        self.assertEqual(self.app.text_area(key="초안입력_0").value, 본문)
+
     def test_changing_questions_keeps_unsaved_edits_separate(self):
         self.app.text_area(key="초안입력_0").set_value("첫 문항의 임시 편집본입니다.").run()
         self.app.selectbox[0].set_value(1).run()

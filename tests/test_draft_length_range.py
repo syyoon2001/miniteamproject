@@ -51,6 +51,9 @@ class DraftLengthRange(unittest.TestCase):
 
     def test_regeneration_uses_the_same_target(self):
         app = self.run_draft(500, [self.draft(490), self.draft(499)])
+        self.assertEqual(app.text_area(key="초안입력_0").value, self.draft(490))
+        app.text_area(key="초안입력_0").set_value("").run()
+        self.assertEqual(app.session_state["미저장초안편집"][0], "")
         app.button(key="다시작성_0").click().run()
         self.assertFalse(app.exception)
         calls = app.session_state["테스트호출"]
@@ -58,6 +61,10 @@ class DraftLengthRange(unittest.TestCase):
         self.assertEqual(calls[1][1]["글자수기준"]["목표최소"], 490)
         self.assertEqual(calls[1][1]["글자수기준"]["목표최대"], 500)
         self.assertEqual(len(app.session_state["초안"][0]), 499)
+        self.assertEqual(app.text_area(key="초안입력_0").value, self.draft(499))
+        self.assertEqual(app.session_state["초안입력_0"], app.session_state["초안"][0])
+        self.assertNotIn(0, app.session_state["미저장초안편집"])
+        self.assertNotIn("초안편집갱신", app.session_state)
 
     def test_length_correction_stops_when_draft_reaches_the_interval(self):
         app = self.run_draft(500, [self.draft(489), self.draft(494)])
