@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
+from streamlit.testing.v1 import AppTest
+
 import main
 
 
@@ -46,9 +48,10 @@ class DraftStyle(unittest.TestCase):
                 state.문항들 = [{"질문": "경험을 설명하세요.", "제한": len(corrected)}]
                 state.추천 = {0: cards}
                 state.선택 = {0: [0, 2]}
-                state.공고요약 = dict.fromkeys(main.공고분석_필드, "")
+                공고 = {**dict.fromkeys(main.채용공고_필드, ""), "회사명": "테스트 회사", "주요 업무": "행사 운영"}
+                state.공고요약 = dict(공고)
                 state.공고요약.update({
-                    "회사명": "테스트 회사", "주요 업무": "행사 운영", "직무 개요": "참가자 안내",
+                    "직무 개요": "참가자 안내",
                     "요구 역량": "운영 일정 조율", "인재상": "문의에 신속히 대응하는 사람",
                 })
                 state.지원직무 = "운영"
@@ -87,7 +90,7 @@ class DraftStyle(unittest.TestCase):
                     self.assertIn("<추론>문장</추론>", request["작업"])
                     self.assertNotIn("[확인 필요]", call.kwargs["instructions"])
                     self.assertEqual(request["자료"][key], expected_cards)
-                    self.assertEqual(request["자료"][posting_key], state.공고요약)
+                    self.assertEqual(request["자료"][posting_key], 공고)
                     if profile_state == "valid":
                         self.assertIn(style_prompt, request["작업"])
                         self.assertEqual(request["자료"]["문체프로필"], profile)
@@ -107,4 +110,37 @@ class DraftStyle(unittest.TestCase):
                     ), patch.object(main, "_사용자_저장폴더_경로", return_value=store):
                         main._최종자소서_저장()
                     (저장본,) = json.loads(저장경로.read_text(encoding="utf-8"))["applications"]
-                    self.assertEqual(저장본["posting_analysis"], state.공고요약)
+                    self.assertEqual(저장본["posting_analysis"], 공고)
+
+    def test_saved_application_displays_only_posting_fields_and_keeps_file_until_save(self):
+        with TemporaryDirectory() as folder:
+            경로 = Path(folder) / "final_applications.json"
+            원본 = json.dumps({"applications": [{
+                "id": "legacy", "title": "이전 지원서", "questions": [],
+                "posting_analysis": {"회사명": "기존 회사", "인재상": "이전 인재상", "주요 업무": "운영"},
+            }]}, ensure_ascii=False)
+            경로.write_text(원본, encoding="utf-8")
+            화면 = AppTest.from_string(
+                "from pathlib import Path\n"
+                "from unittest.mock import patch\n"
+                "import main as ui\n"
+                f"경로 = Path({str(경로)!r})\n"
+                "with patch.object(ui, '최종자소서_JSON_경로', 경로), "
+                "patch.object(ui, '프로젝트_저장폴더', 경로.parent), "
+                "patch.object(ui, '_사용자_저장폴더_경로', return_value=경로.parent):\n"
+                "    if '최종자소서들' not in ui.st.session_state:\n"
+                "        ui.st.session_state.최종자소서들 = ui._최종자소서_JSON_불러오기()\n"
+                "    ui._저장된_자소서_화면()\n"
+            ).run()
+            self.assertFalse(화면.exception)
+            self.assertEqual([영역.label for 영역 in 화면.text_area], [
+                f"공고 분석 · {키}" for 키 in main.채용공고_필드
+            ])
+            self.assertEqual(화면.text_area(key="저장공고분석_legacy_회사명").value, "기존 회사")
+            self.assertEqual(경로.read_text(encoding="utf-8"), 원본)
+            화면.text_area(key="저장공고분석_legacy_주요 업무").set_value("서비스 운영")
+            화면.button[0].click().run()
+            self.assertFalse(화면.exception)
+            저장공고 = json.loads(경로.read_text(encoding="utf-8"))["applications"][0]["posting_analysis"]
+            self.assertEqual(tuple(저장공고), main.채용공고_필드)
+            self.assertEqual(저장공고["주요 업무"], "서비스 운영")
